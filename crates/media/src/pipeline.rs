@@ -3,8 +3,8 @@ use gst::prelude::*;
 use std::os::fd::AsRawFd;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
-use wireless_display_core::traits::MediaPipeline;
-use wireless_display_core::{CaptureSource, MediaEvent};
+use viewhop_core::traits::MediaPipeline;
+use viewhop_core::{CaptureSource, MediaEvent};
 
 #[derive(Debug, thiserror::Error)]
 pub enum MediaError {
@@ -186,7 +186,7 @@ impl GstMediaPipeline {
                     match message.view() {
                         gst::MessageView::Error(error) => {
                             // Debug details can contain paths; opt-in log only.
-                            tracing::debug!(target: "wireless_display::media", detail = ?error.debug(), "GstBus error");
+                            tracing::debug!(target: "viewhop::media", detail = ?error.debug(), "GstBus error");
                             break Err(MediaError::Pipeline(error.error().to_string()));
                         },
                         gst::MessageView::Eos(_) => { let _ = events.send(MediaEvent::Eos).await; break Ok(()); },
@@ -241,7 +241,7 @@ impl MediaPipeline for GstMediaPipeline {
 impl Drop for GstMediaPipeline {
     fn drop(&mut self) {
         if let Err(error) = self.stop() {
-            tracing::warn!(target: "wireless_display::media", %error, "Failed to stop pipeline");
+            tracing::warn!(target: "viewhop::media", %error, "Failed to stop pipeline");
         }
     }
 }

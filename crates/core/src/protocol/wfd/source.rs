@@ -154,7 +154,7 @@ impl WfdSource {
             ("CSeq".into(), cseq.into()),
             (
                 "Server".into(),
-                format!("WirelessDisplay/{}", env!("CARGO_PKG_VERSION")),
+                format!("{}/{}", crate::APP_NAME, env!("CARGO_PKG_VERSION")),
             ),
         ];
         headers.extend(extra.into_iter().map(|(key, value)| (key.into(), value)));
@@ -182,7 +182,7 @@ impl WfdSource {
         cancel: &CancellationToken,
     ) -> Result<Message, ProtocolError> {
         let cseq = self.next_cseq()?;
-        tracing::debug!(target:"wireless_display::miracast",method,cseq,"Sending RTSP request");
+        tracing::debug!(target:"viewhop::miracast",method,cseq,"Sending RTSP request");
         let mut headers = vec![("CSeq".into(), cseq.to_string())];
         if require {
             headers.push(("Require".into(), "org.wfa.wfd1.0".into()));
@@ -264,7 +264,7 @@ impl WfdSource {
         let StartLine::Request { method, uri } = &message.start else {
             return Err(ProtocolError::Malformed("unsolicited RTSP response"));
         };
-        tracing::debug!(target:"wireless_display::miracast",method,"Received RTSP request");
+        tracing::debug!(target:"viewhop::miracast",method,"Received RTSP request");
         let cseq = message
             .header("CSeq")
             .and_then(|v| v.parse::<u32>().ok())

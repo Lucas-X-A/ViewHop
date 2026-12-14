@@ -1,7 +1,6 @@
 # Architecture
 
-ViewHop is an experimental Linux Miracast video source; its current code and
-runtime identifiers still use WirelessDisplay/wireless-display. Rust coordinates
+ViewHop is an experimental Linux Miracast video source. Rust coordinates
 GTK, capture, Wi-Fi Direct, RTSP, and native GStreamer pipelines. Audio streaming
 is not implemented; GPU processing is optional and selected through preflight.
 
@@ -271,9 +270,8 @@ names/content in data/ and metadata tests. Services do not
 hard-code a distribution or compositor name. A future D-Bus API can translate
 methods into AppCommand and observe AppEvent without coupling widgets.
 
-The README presents the project as ViewHop, while APP_NAME is still
-`WirelessDisplay`, APP_ID is `org.example.WirelessDisplay`, and the executable is
-`wireless-display`. These are the implemented identifiers, not a completed rename.
+APP_NAME is `ViewHop`, APP_ID is `org.example.ViewHop` (provisional until a
+final domain is chosen), and the executable is `viewhop`.
 The `--diagnostics` entry point creates its own Tokio runtime and reports
 capabilities without constructing a GTK application.
 

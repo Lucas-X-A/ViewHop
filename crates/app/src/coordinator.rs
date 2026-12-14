@@ -6,17 +6,17 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use wireless_display_core::dummy::{MockCaptureBackend, MockDeviceDiscovery, MockP2pConnector};
-use wireless_display_core::traits::{CaptureBackend, CaptureLease, DeviceDiscovery, P2pConnector};
-use wireless_display_core::{
+use viewhop_core::dummy::{MockCaptureBackend, MockDeviceDiscovery, MockP2pConnector};
+use viewhop_core::traits::{CaptureBackend, CaptureLease, DeviceDiscovery, P2pConnector};
+use viewhop_core::{
     AppCommand, AppEvent, CaptureInfo, CaptureRequest, CaptureState, DeviceId, DiscoveryEvent,
     MediaEvent, PeerType, SessionMachine, SessionState, SystemCapabilities, WirelessDisplayDevice,
     protocol,
 };
-use wireless_display_media::GstMediaPipeline;
-use wireless_display_platform::capture::{self, SelectedCapture};
-use wireless_display_platform::environment::DesktopEnvironment;
-use wireless_display_platform::network::NetworkManagerService;
+use viewhop_media::GstMediaPipeline;
+use viewhop_platform::capture::{self, SelectedCapture};
+use viewhop_platform::environment::DesktopEnvironment;
+use viewhop_platform::network::NetworkManagerService;
 
 pub struct Backend {
     pub commands: mpsc::Sender<AppCommand>,
@@ -36,7 +36,7 @@ impl Backend {
         let cancel = CancellationToken::new();
         let token = cancel.clone();
         let thread = std::thread::Builder::new()
-            .name("wireless-display-backend".into())
+            .name("viewhop-backend".into())
             .spawn(move || {
                 match tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(2)
@@ -73,7 +73,7 @@ impl Backend {
         if let Some(thread) = self.thread.take()
             && thread.join().is_err()
         {
-            tracing::error!(target: "wireless_display::ui", "Backend terminated with a panic");
+            tracing::error!(target: "viewhop::ui", "Backend terminated with a panic");
         }
     }
 }
@@ -94,7 +94,7 @@ async fn shutdown_signal() {
             tokio::select! { _ = interrupt.recv() => {}, _ = terminate.recv() => {} }
         }
         _ => {
-            tracing::warn!(target: "wireless_display::ui", "Could not register SIGINT/SIGTERM handlers");
+            tracing::warn!(target: "viewhop::ui", "Could not register SIGINT/SIGTERM handlers");
             std::future::pending::<()>().await;
         }
     }
@@ -111,7 +111,7 @@ impl Job {
             .await
             .is_err()
         {
-            tracing::warn!(target: "wireless_display::ui", "Cleanup timed out; aborting task and releasing RAII resources");
+            tracing::warn!(target: "viewhop::ui", "Cleanup timed out; aborting task and releasing RAII resources");
             self.task.abort();
             let _ = self.task.await;
         }
@@ -188,10 +188,10 @@ impl Coordinator {
     async fn emit(&self, event: AppEvent) {
         match &event {
             AppEvent::Error(error) => {
-                tracing::error!(target: "wireless_display::backend", %error, "Operation failed");
+                tracing::error!(target: "viewhop::backend", %error, "Operation failed");
             }
             AppEvent::Warning(warning) | AppEvent::Media(MediaEvent::Warning(warning)) => {
-                tracing::warn!(target: "wireless_display::backend", %warning);
+                tracing::warn!(target: "viewhop::backend", %warning);
             }
             _ => {}
         }
@@ -750,7 +750,7 @@ async fn capture_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wireless_display_core::{AppState, dummy};
+    use viewhop_core::{AppState, dummy};
     #[tokio::test]
     async fn discovery_end_invalidates_unmonitored_receivers() {
         let (_tx, rx) = mpsc::channel(32);

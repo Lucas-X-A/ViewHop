@@ -1,6 +1,6 @@
 use crate::{EncoderInputFormat, MediaError, pipeline};
 use gst::prelude::*;
-use wireless_display_core::protocol::wfd::video::{VideoFormat, VideoMode};
+use viewhop_core::protocol::wfd::video::{VideoFormat, VideoMode};
 
 /// Processing backend, selected by plugins/caps and tested before use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,7 +125,7 @@ fn cpu_processing(mode: VideoMode) -> Result<Vec<gst::Element>, MediaError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wireless_display_core::protocol::wfd::video::H264Profile;
+    use viewhop_core::protocol::wfd::video::H264Profile;
 
     fn video() -> VideoFormat {
         VideoFormat {

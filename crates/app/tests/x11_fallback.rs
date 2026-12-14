@@ -1,10 +1,10 @@
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
-use wireless_display_core::traits::CaptureLease;
-use wireless_display_core::{CaptureKind, CaptureRequest, MediaEvent, SessionType};
-use wireless_display_media::GstMediaPipeline;
-use wireless_display_platform::capture::{self, PortalError};
-use wireless_display_platform::environment::DesktopEnvironment;
+use viewhop_core::traits::CaptureLease;
+use viewhop_core::{CaptureKind, CaptureRequest, MediaEvent, SessionType};
+use viewhop_media::GstMediaPipeline;
+use viewhop_platform::capture::{self, PortalError};
+use viewhop_platform::environment::DesktopEnvironment;
 
 #[tokio::test]
 #[ignore = "requires Xvfb and a private D-Bus session without ScreenCast Portal"]

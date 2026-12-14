@@ -1,7 +1,7 @@
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
-use wireless_display_core::{CaptureSource, MediaEvent};
-use wireless_display_media::GstMediaPipeline;
+use viewhop_core::{CaptureSource, MediaEvent};
+use viewhop_media::GstMediaPipeline;
 
 #[tokio::test]
 #[ignore = "requires X11 DISPLAY and ximagesrc; use a dedicated Xvfb display"]
@@ -10,7 +10,7 @@ async fn x11_source_delivers_frames() {
         display: std::env::var("DISPLAY").unwrap(),
     };
     let token = CancellationToken::new();
-    let format = wireless_display_media::capture_format(source.clone(), &token).unwrap();
+    let format = viewhop_media::capture_format(source.clone(), &token).unwrap();
     let pixels = format.pixels;
     assert!(
         format.supports_60fps,

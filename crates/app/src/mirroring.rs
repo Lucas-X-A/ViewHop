@@ -5,20 +5,18 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_util::sync::CancellationToken;
-use wireless_display_core::protocol::wfd::quality::{AdaptiveQuality, QualityTarget};
-use wireless_display_core::protocol::wfd::source::{self, MediaRequest, QualityRequest, WfdSource};
-use wireless_display_core::protocol::wfd::video::{P2pNetwork, StreamingInfo, VideoMode};
-use wireless_display_core::traits::{CaptureLease, MediaPipeline, P2pConnector};
-use wireless_display_core::{
+use viewhop_core::protocol::wfd::quality::{AdaptiveQuality, QualityTarget};
+use viewhop_core::protocol::wfd::source::{self, MediaRequest, QualityRequest, WfdSource};
+use viewhop_core::protocol::wfd::video::{P2pNetwork, StreamingInfo, VideoMode};
+use viewhop_core::traits::{CaptureLease, MediaPipeline, P2pConnector};
+use viewhop_core::{
     CaptureInfo, CaptureRequest, CaptureSource, MediaEvent, VideoStatistics, WirelessDisplayDevice,
 };
-use wireless_display_media as media;
-use wireless_display_media::{
-    EncoderChoice, GstMediaPipeline, MediaError, PreparedFormat, RtpSockets,
-};
-use wireless_display_platform::capture::{self, PortalSession, SelectedCapture};
-use wireless_display_platform::environment::DesktopEnvironment;
-use wireless_display_platform::network::{NetworkManagerService, P2pConnection};
+use viewhop_media as media;
+use viewhop_media::{EncoderChoice, GstMediaPipeline, MediaError, PreparedFormat, RtpSockets};
+use viewhop_platform::capture::{self, PortalSession, SelectedCapture};
+use viewhop_platform::environment::DesktopEnvironment;
+use viewhop_platform::network::{NetworkManagerService, P2pConnection};
 
 pub(crate) enum Event {
     SourceSelected(CaptureInfo),
@@ -50,7 +48,7 @@ async fn prepare_encoders(
     } else {
         preferred
     };
-    tracing::info!(target: "wireless_display::miracast", requested_mode = ?preferred,
+    tracing::info!(target: "viewhop::miracast", requested_mode = ?preferred,
         capture_width = capture.pixels.0, capture_height = capture.pixels.1,
         supports_60fps = capture.supports_60fps, probe_mode = ?selected,
         "Captured source geometry and video preference");
@@ -107,7 +105,7 @@ async fn prepare_encoders(
                 .map_err(|e| e.to_string())?;
                 match result {
                     Ok(()) => {
-                        tracing::info!(target: "wireless_display::miracast", encoder = %choice.name,
+                        tracing::info!(target: "viewhop::miracast", encoder = %choice.name,
                             processing = ?choice.processing, capture_memory = ?memory,
                             "GPU processing validated on authorized capture");
                         verified.push((choice.name.clone(), choice.processing, memory));
@@ -116,7 +114,7 @@ async fn prepare_encoders(
                     }
                     Err(MediaError::Cancelled) => return Err(MediaError::Cancelled.to_string()),
                     Err(error) => {
-                        tracing::debug!(target: "wireless_display::miracast", encoder = %choice.name,
+                        tracing::debug!(target: "viewhop::miracast", encoder = %choice.name,
                         processing = ?choice.processing, capture_memory = ?memory, %error,
                         "Capture import rejected; trying a compatible path")
                     }
@@ -148,7 +146,7 @@ pub(crate) async fn run(
     events: async_channel::Sender<Event>,
     cancel: CancellationToken,
 ) -> Result<(), String> {
-    tracing::info!(target: "wireless_display::miracast", requested_mode = ?preferred, "Testing H.264 encoders before activating Wi-Fi Direct");
+    tracing::info!(target: "viewhop::miracast", requested_mode = ?preferred, "Testing H.264 encoders before activating Wi-Fi Direct");
     let mut lease = capture::select_capture(&environment, CaptureRequest, cancel.clone())
         .await
         .map_err(|e| e.to_string())?;
@@ -164,9 +162,9 @@ pub(crate) async fn run(
             };
         }
     };
-    tracing::debug!(target: "wireless_display::miracast", ?choices, "Validated H.264 encoders");
+    tracing::debug!(target: "viewhop::miracast", ?choices, "Validated H.264 encoders");
     if let Some(choice) = choices.first() {
-        tracing::info!(target: "wireless_display::miracast", requested_mode = ?preferred, offered_mode = ?choice.offer.preferred.mode, encoder = %choice.name, processing = ?choice.processing, capture_memory = ?choice.capture_memory, "Encoder preflight completed");
+        tracing::info!(target: "viewhop::miracast", requested_mode = ?preferred, offered_mode = ?choice.offer.preferred.mode, encoder = %choice.name, processing = ?choice.processing, capture_memory = ?choice.capture_memory, "Encoder preflight completed");
     }
     if choices
         .first()
@@ -203,7 +201,7 @@ pub(crate) async fn run(
             };
         }
     };
-    tracing::info!(target: "wireless_display::miracast", "Wi-Fi Direct active; waiting for the P2P group IPv4 address");
+    tracing::info!(target: "viewhop::miracast", "Wi-Fi Direct active; waiting for the P2P group IPv4 address");
     let result = connected_session(&connection, &lease, &choices, events, cancel.clone()).await;
     // Session owns protocol/media; they have stopped before the portal and P2P.
     let closed = lease.close().await.map_err(|e| e.to_string());
@@ -228,7 +226,7 @@ async fn connected_session(
     let listener = source::listen(network)
         .await
         .map_err(|e| format!("Could not open RTSP on the P2P interface: {e}"))?;
-    tracing::info!(target: "wireless_display::miracast", port = source::RTSP_PORT, "Waiting for RTSP control on the P2P interface");
+    tracing::info!(target: "viewhop::miracast", port = source::RTSP_PORT, "Waiting for RTSP control on the P2P interface");
     emit(&events, Event::Connected, &cancel).await;
     let token = cancel.child_token();
     let work = async {
@@ -239,7 +237,7 @@ async fn connected_session(
                     "The TV did not open the RTSP control connection: {e}. Check the firewall on the P2P interface."
                 )
             })?;
-        tracing::info!(target: "wireless_display::miracast", "TV connected to RTSP control; starting WFD negotiation");
+        tracing::info!(target: "viewhop::miracast", "TV connected to RTSP control; starting WFD negotiation");
         session(
             stream,
             CaptureInput {
@@ -355,7 +353,7 @@ async fn session(
                             controller.applied(target);
                             if let Some(info) = stream_info.as_mut() {
                                 info.video = target.video; info.bitrate_kbps = target.bitrate_kbps;
-                                tracing::info!(target:"wireless_display::miracast",mode=?target.video.mode,bitrate_kbps=target.bitrate_kbps,"Video quality adjusted");
+                                tracing::info!(target:"viewhop::miracast",mode=?target.video.mode,bitrate_kbps=target.bitrate_kbps,"Video quality adjusted");
                                 emit(&events, Event::Negotiated(info.clone()), cancel).await;
                             }
                         },
@@ -381,7 +379,7 @@ async fn session(
                         match configured {
                             Ok((new,ports,info)) => {
                                 adaptive = Some(AdaptiveQuality::new(stream.video, stream.fallback));
-                                tracing::info!(target:"wireless_display::miracast",encoder=%info.encoder,mode=?info.video.mode,fps=info.video.mode.fps(),bitrate_kbps=info.bitrate_kbps,rtcp_negotiated=stream.client_ports.rtcp.is_some(),"Video negotiated");
+                                tracing::info!(target:"viewhop::miracast",encoder=%info.encoder,mode=?info.video.mode,fps=info.video.mode.fps(),bitrate_kbps=info.bitrate_kbps,rtcp_negotiated=stream.client_ports.rtcp.is_some(),"Video negotiated");
                                 stream_info = Some(info.clone()); pipeline = Some(new);
                                 emit(&events,Event::Negotiated(info),cancel).await;
                                 if stream.video.mode.size().1 > 720 && stream.fallback.is_none() {
@@ -442,7 +440,7 @@ async fn session(
                 }
                 if let MediaEvent::Quality(sample) = event {
                     if play_requested {
-                        tracing::debug!(target:"wireless_display::miracast",input_fps=last_statistics.input_fps,encoded_fps=last_statistics.encoded_fps,dropped_frames=last_statistics.dropped_frames,loss_percent=?sample.loss.map(|loss|f64::from(loss)*100.0/256.0),"Frame rates measured on the laptop");
+                        tracing::debug!(target:"viewhop::miracast",input_fps=last_statistics.input_fps,encoded_fps=last_statistics.encoded_fps,dropped_frames=last_statistics.dropped_frames,loss_percent=?sample.loss.map(|loss|f64::from(loss)*100.0/256.0),"Frame rates measured on the laptop");
                     }
                     if play_requested && quality_target.is_none() && let Some(controller) = adaptive.as_mut()
                         && let Some(target) = controller.observe(sample) && let Some(pipeline) = pipeline.as_ref() {
@@ -461,7 +459,7 @@ async fn session(
                                 }
                             }
                         } else {
-                            tracing::info!(target:"wireless_display::miracast",overloaded=sample.overloaded,loss_fraction=?sample.loss,input_fps=last_statistics.input_fps,encoded_fps=last_statistics.encoded_fps,dropped_frames=last_statistics.dropped_frames,next_mode=?target.video.mode,"Requesting video quality adjustment");
+                            tracing::info!(target:"viewhop::miracast",overloaded=sample.overloaded,loss_fraction=?sample.loss,input_fps=last_statistics.input_fps,encoded_fps=last_statistics.encoded_fps,dropped_frames=last_statistics.dropped_frames,next_mode=?target.video.mode,"Requesting video quality adjustment");
                             let (reply,response) = tokio::sync::oneshot::channel();
                             if quality_tx.try_send(QualityRequest { target,reply }).is_ok() {
                                 quality_reply = Some(response); quality_target = Some(target);
@@ -500,10 +498,10 @@ mod tests {
     use super::*;
     use std::net::Ipv4Addr;
     use tokio::net::{TcpListener, UdpSocket};
-    use wireless_display_core::protocol::wfd::capabilities::WfdParameters;
-    use wireless_display_core::protocol::wfd::rtsp::transport::RtspTransport;
-    use wireless_display_core::protocol::wfd::rtsp::{Message, StartLine};
-    use wireless_display_core::{CaptureKind, protocol};
+    use viewhop_core::protocol::wfd::capabilities::WfdParameters;
+    use viewhop_core::protocol::wfd::rtsp::transport::RtspTransport;
+    use viewhop_core::protocol::wfd::rtsp::{Message, StartLine};
+    use viewhop_core::{CaptureKind, protocol};
 
     struct Sink {
         control: RtspTransport,
@@ -709,8 +707,7 @@ mod tests {
     async fn real_video_m1_m7_keepalive_pause_resume_and_teardown() {
         let cancel = CancellationToken::new();
         let choices =
-            wireless_display_media::probe_encoder_candidates(&["openh264enc", "x264enc"], &cancel)
-                .unwrap();
+            viewhop_media::probe_encoder_candidates(&["openh264enc", "x264enc"], &cancel).unwrap();
         let (server, mut sink) = pair().await;
         let (tx, rx) = async_channel::bounded(256);
         let token = cancel.clone();
@@ -750,8 +747,7 @@ mod tests {
     async fn cancellation_sends_teardown_and_releases_control() {
         let cancel = CancellationToken::new();
         let choices =
-            wireless_display_media::probe_encoder_candidates(&["openh264enc", "x264enc"], &cancel)
-                .unwrap();
+            viewhop_media::probe_encoder_candidates(&["openh264enc", "x264enc"], &cancel).unwrap();
         let (server, mut sink) = pair().await;
         let (tx, _rx) = async_channel::bounded(256);
         let token = cancel.clone();
@@ -774,7 +770,7 @@ mod tests {
     #[tokio::test]
     async fn receiver_loss_automatically_renegotiates_full_hd_to_720p() {
         let cancel = CancellationToken::new();
-        let choices = wireless_display_media::probe_modes(
+        let choices = viewhop_media::probe_modes(
             &["x264enc"],
             VideoMode::FullHd,
             VideoMode::FullHd.size(),
@@ -841,9 +837,7 @@ mod tests {
 
     #[tokio::test]
     async fn renegotiation_waits_for_ack_and_rolls_back_on_rejection() {
-        use wireless_display_core::protocol::wfd::video::{
-            H264Profile, RtpPorts, VideoFormat, VideoOffer,
-        };
+        use viewhop_core::protocol::wfd::video::{H264Profile, RtpPorts, VideoFormat, VideoOffer};
         let preferred = VideoFormat {
             mode: VideoMode::FullHd,
             profile: H264Profile::High,

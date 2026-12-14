@@ -1267,6 +1267,65 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "03c2856837ef78f57382f06b2b8563a2f512f7185d732608fd9176cb3b8edf0e"
 
 [[package]]
+name = "viewhop-app"
+version = "0.2.0"
+dependencies = [
+ "async-channel",
+ "futures-util",
+ "gtk4",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "viewhop-core",
+ "viewhop-media",
+ "viewhop-platform",
+]
+
+[[package]]
+name = "viewhop-core"
+version = "0.2.0"
+dependencies = [
+ "async-channel",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "viewhop-media"
+version = "0.2.0"
+dependencies = [
+ "async-channel",
+ "futures-util",
+ "gio",
+ "gstreamer",
+ "gstreamer-net",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "viewhop-core",
+]
+
+[[package]]
+name = "viewhop-platform"
+version = "0.2.0"
+dependencies = [
+ "ashpd",
+ "async-channel",
+ "futures-util",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "viewhop-core",
+ "zbus",
+]
+
+[[package]]
 name = "wasi"
 version = "0.11.1+wasi-snapshot-preview1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1339,65 +1398,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23b97319f7b8343df12cc98938e5c3eb436064524c8d2b4e30a1d3a36eecdf81"
 dependencies = [
  "memchr",
-]
-
-[[package]]
-name = "wireless-display-app"
-version = "0.2.0"
-dependencies = [
- "async-channel",
- "futures-util",
- "gtk4",
- "thiserror",
- "tokio",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
- "wireless-display-core",
- "wireless-display-media",
- "wireless-display-platform",
-]
-
-[[package]]
-name = "wireless-display-core"
-version = "0.2.0"
-dependencies = [
- "async-channel",
- "thiserror",
- "tokio",
- "tokio-util",
- "tracing",
-]
-
-[[package]]
-name = "wireless-display-media"
-version = "0.2.0"
-dependencies = [
- "async-channel",
- "futures-util",
- "gio",
- "gstreamer",
- "gstreamer-net",
- "thiserror",
- "tokio",
- "tokio-util",
- "tracing",
- "wireless-display-core",
-]
-
-[[package]]
-name = "wireless-display-platform"
-version = "0.2.0"
-dependencies = [
- "ashpd",
- "async-channel",
- "futures-util",
- "thiserror",
- "tokio",
- "tokio-util",
- "tracing",
- "wireless-display-core",
- "zbus",
 ]
 
 [[package]]

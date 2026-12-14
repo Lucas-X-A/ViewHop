@@ -9,8 +9,7 @@ desktops, with screen and audio sharing as the long-term goal.
 sends H.264 over MPEG-TS/RTP UDP through a local Wi-Fi Direct connection. Video
 streaming has been confirmed on a physical TV, and automated tests exercise a
 synthetic receiver with real H.264 decoding. Receiver compatibility, quality,
-and performance remain experimental. The project name and application ID are
-still provisional.
+and performance remain experimental. The application ID is still provisional.
 
 ## What works today
 
@@ -65,8 +64,8 @@ archive. For development, copy the clone URL from **Code**, replace
 `REPOSITORY_URL` below with that URL, and run:
 
 ```sh
-git clone REPOSITORY_URL wireless-display
-cd wireless-display
+git clone REPOSITORY_URL ViewHop
+cd ViewHop
 ```
 
 If you downloaded a ZIP instead, open a terminal in the extracted directory
@@ -122,11 +121,11 @@ After installing the requirements and obtaining the source, build an optimized
 native executable:
 
 ```sh
-cargo build --release --locked -p wireless-display-app
-./target/release/wireless-display
+cargo build --release --locked -p viewhop-app
+./target/release/viewhop
 ```
 
-The executable is `target/release/wireless-display`; no system-wide installation
+The executable is `target/release/viewhop`; no system-wide installation
 is required. Run the app as your normal user. NetworkManager/Polkit control
 authorization for network operations.
 
@@ -164,19 +163,19 @@ Run the GUI with a simulated TV and synthetic video, without real Wi-Fi P2P or
 portal access:
 
 ```sh
-cargo run --locked -p wireless-display-app -- --dummy
+cargo run --locked -p viewhop-app -- --dummy
 ```
 
 Query actual host capabilities without opening the GUI:
 
 ```sh
-cargo run --locked -p wireless-display-app -- --diagnostics
+cargo run --locked -p viewhop-app -- --diagnostics
 ```
 
 Run real sharing with debug logs:
 
 ```sh
-RUST_LOG=wireless_display=debug cargo run --locked -p wireless-display-app
+RUST_LOG=viewhop=debug cargo run --locked -p viewhop-app
 ```
 
 `--diagnostics` still queries actual capabilities when combined with `--dummy`.

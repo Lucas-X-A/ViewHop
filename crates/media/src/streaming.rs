@@ -9,11 +9,11 @@ use gst::prelude::*;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
-use wireless_display_core::CaptureSource;
-use wireless_display_core::protocol::wfd::video::{
+use viewhop_core::CaptureSource;
+use viewhop_core::protocol::wfd::video::{
     H264Profile, NegotiatedStream, RtpPorts, VideoFormat, VideoMode, VideoOffer,
 };
-use wireless_display_core::traits::MediaPipeline;
+use viewhop_core::traits::MediaPipeline;
 
 #[derive(Clone, Debug)]
 pub struct EncoderChoice {
@@ -51,7 +51,7 @@ fn watch_video_caps(
                 .features(0)
                 .map(ToString::to_string)
                 .unwrap_or_default();
-            tracing::info!(target: "wireless_display::media", stage, %encoder,
+            tracing::info!(target: "viewhop::media", stage, %encoder,
                 raw_format = video.get::<&str>("format").unwrap_or("unknown"),
                 width = ?video.get::<i32>("width").ok(),
                 height = ?video.get::<i32>("height").ok(),
@@ -486,7 +486,7 @@ fn probe_modes_excluding(
                         Ok(choice) => choices.push(choice),
                         Err(MediaError::Cancelled) => return Err(MediaError::Cancelled),
                         Err(error) => {
-                            tracing::debug!(target:"wireless_display::media",encoder=name,?mode,?processing,%error,"Encoder rejected the test format")
+                            tracing::debug!(target:"viewhop::media",encoder=name,?mode,?processing,%error,"Encoder rejected the test format")
                         }
                     }
                 }
@@ -600,7 +600,7 @@ impl GstMediaPipeline {
         } else {
             pay.link(&sink)?;
         }
-        tracing::info!(target: "wireless_display::media", encoder = %choice.name,
+        tracing::info!(target: "viewhop::media", encoder = %choice.name,
             processing = ?choice.processing, capture_memory = ?choice.capture_memory,
             "Video processing configured");
         Ok(Self {
@@ -623,7 +623,7 @@ impl GstMediaPipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wireless_display_core::MediaEvent;
+    use viewhop_core::MediaEvent;
 
     #[test]
     fn capture_probe_and_exclusions_preserve_a_working_software_path() {
@@ -875,7 +875,7 @@ mod tests {
         assert!([gst::Fraction::new(60, 1), gst::Fraction::new(60_000, 1001)].contains(&rate));
         tokio::time::timeout(Duration::from_secs(6), async {
             loop {
-                if let wireless_display_core::MediaEvent::VideoStatistics(statistics) =
+                if let viewhop_core::MediaEvent::VideoStatistics(statistics) =
                     rx.recv().await.unwrap()
                 {
                     assert!(
@@ -956,7 +956,7 @@ mod tests {
     #[tokio::test]
     async fn live_full_hd_fallback_recovery_has_exact_pes_timing_and_cancellable_frame_gate() {
         use std::sync::{Arc, Mutex};
-        use wireless_display_core::protocol::wfd::quality::QualityTarget;
+        use viewhop_core::protocol::wfd::quality::QualityTarget;
         for (name, input_format) in [
             ("x264enc", EncoderInputFormat::I420),
             ("x264enc", EncoderInputFormat::Nv12),
@@ -1206,7 +1206,7 @@ mod tests {
         );
         feedback.send_to(&rr, source).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5),async {
-            loop { if matches!(rx.recv().await.unwrap(), wireless_display_core::MediaEvent::Quality(sample) if sample.loss == Some(64)) { break; } }
+            loop { if matches!(rx.recv().await.unwrap(), viewhop_core::MediaEvent::Quality(sample) if sample.loss == Some(64)) { break; } }
         }).await.unwrap();
         cancel.cancel();
         task.await.unwrap().unwrap();

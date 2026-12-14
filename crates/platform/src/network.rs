@@ -5,10 +5,10 @@ use std::num::NonZeroUsize;
 use std::time::Duration;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
-use wireless_display_core::protocol::wfd::SOURCE_WFD_IES;
-use wireless_display_core::protocol::wfd::video::P2pNetwork;
-use wireless_display_core::traits::{DeviceDiscovery, P2pConnector};
-use wireless_display_core::{
+use viewhop_core::protocol::wfd::SOURCE_WFD_IES;
+use viewhop_core::protocol::wfd::video::P2pNetwork;
+use viewhop_core::traits::{DeviceDiscovery, P2pConnector};
+use viewhop_core::{
     DeviceId, DiscoveryEvent, ModelError, PeerType, WfdCapability, WirelessDisplayDevice,
 };
 use zbus::{Connection, OwnedObjectPath, OwnedVariant, Str, Variant};
@@ -290,7 +290,7 @@ impl NetworkManagerService {
             let wfd = match WfdCapability::parse(&ies) {
                 Ok(wfd) => wfd,
                 Err(_) => {
-                    tracing::warn!(target: "wireless_display::network", "Peer with invalid WFD IE");
+                    tracing::warn!(target: "viewhop::network", "Peer with invalid WFD IE");
                     None
                 }
             };
@@ -669,7 +669,7 @@ pub fn connection_settings(peer: &WirelessDisplayDevice) -> Result<Settings, Net
         (
             "connection".into(),
             HashMap::from([
-                ("id".into(), string("WirelessDisplay temporary")),
+                ("id".into(), string("ViewHop temporary")),
                 ("type".into(), string("wifi-p2p")),
                 ("autoconnect".into(), OwnedVariant::from(false)),
             ]),
@@ -793,7 +793,7 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use wireless_display_core::dummy;
+    use viewhop_core::dummy;
 
     struct DiscoveryAdapter {
         peers: Vec<OwnedObjectPath>,

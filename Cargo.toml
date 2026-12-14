@@ -9,9 +9,9 @@ rust-version = "1.92"
 license = "MIT"
 
 [workspace.dependencies]
-wireless-display-core = { path = "crates/core" }
-wireless-display-platform = { path = "crates/platform" }
-wireless-display-media = { path = "crates/media" }
+viewhop-core = { path = "crates/core" }
+viewhop-platform = { path = "crates/platform" }
+viewhop-media = { path = "crates/media" }
 gtk = { package = "gtk4", version = "0.11.5", features = ["v4_8"] }
 gst = { package = "gstreamer", version = "0.25.4", features = ["v1_22"] }
 gst-net = { package = "gstreamer-net", version = "0.25.0", features = ["v1_22"] }

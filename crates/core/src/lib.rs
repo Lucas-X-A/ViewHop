@@ -7,5 +7,5 @@ pub mod traits;
 pub use model::*;
 pub use state::*;
 
-pub const APP_NAME: &str = "WirelessDisplay";
-pub const APP_ID: &str = "org.example.WirelessDisplay";
+pub const APP_NAME: &str = "ViewHop";
+pub const APP_ID: &str = "org.example.ViewHop";

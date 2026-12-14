@@ -16,7 +16,7 @@ jobs:
       - run: cargo check --workspace --locked
       - run: cargo test --workspace --locked
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-      - run: GTK_A11Y=none xvfb-run -a -s '-screen 0 1920x1080x24' dbus-run-session --config-file=crates/app/tests/session-bus.conf -- cargo test -p wireless-display-app --test gtk_smoke --test gtk_presentation -- --ignored --test-threads=1
-      - run: xvfb-run -a dbus-run-session --config-file=crates/app/tests/session-bus.conf -- cargo test -p wireless-display-app --test x11_fallback -- --ignored
-      - run: xvfb-run -a cargo test -p wireless-display-media --test x11_capture -- --ignored
-      - run: dbus-run-session --config-file=crates/app/tests/session-bus.conf -- cargo test -p wireless-display-platform --lib on_dbus -- --ignored --test-threads=1
+      - run: GTK_A11Y=none xvfb-run -a -s '-screen 0 1920x1080x24' dbus-run-session --config-file=crates/app/tests/session-bus.conf -- cargo test -p viewhop-app --test gtk_smoke --test gtk_presentation -- --ignored --test-threads=1
+      - run: xvfb-run -a dbus-run-session --config-file=crates/app/tests/session-bus.conf -- cargo test -p viewhop-app --test x11_fallback -- --ignored
+      - run: xvfb-run -a cargo test -p viewhop-media --test x11_capture -- --ignored
+      - run: dbus-run-session --config-file=crates/app/tests/session-bus.conf -- cargo test -p viewhop-platform --lib on_dbus -- --ignored --test-threads=1

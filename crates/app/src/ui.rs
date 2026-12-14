@@ -4,8 +4,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use tokio::sync::mpsc;
-use wireless_display_core::protocol::wfd::video::VideoMode;
-use wireless_display_core::{
+use viewhop_core::protocol::wfd::video::VideoMode;
+use viewhop_core::{
     APP_NAME, AppCommand, AppEvent, CaptureRequest, CaptureState, DeviceId, MediaEvent, PeerType,
     SessionState,
 };
@@ -121,7 +121,7 @@ pub fn build(
         .width_request(560)
         .height_request(420)
         .build();
-    window.add_css_class("wireless-display");
+    window.add_css_class("viewhop");
     let display = gtk::prelude::WidgetExt::display(&window);
     let stylesheet = gtk::CssProvider::new();
     stylesheet.load_from_data(include_str!("ui.css"));
@@ -585,7 +585,7 @@ pub fn build(
                     let resolution_modes = resolution_modes.clone();
                     connect.connect_clicked(move |_| {
                         let mode = resolution_modes.borrow().get(resolution.selected() as usize).copied().unwrap_or_default();
-                        tracing::info!(target: "wireless_display::ui", requested_mode = ?mode, selected_index = resolution.selected(), "Starting sharing with the selected video preference");
+                        tracing::info!(target: "viewhop::ui", requested_mode = ?mode, selected_index = resolution.selected(), "Starting sharing with the selected video preference");
                         notice.set_text("");
                         send(&commands, AppCommand::Connect(id.clone(), mode), &notice);
                     });
@@ -602,9 +602,9 @@ pub fn build(
                 AppEvent::CaptureStarted(info) => {
                     if !live_session {
                         capture_status.set_text(match info.backend {
-                            wireless_display_core::CaptureKind::Portal => "Local test active · Screen selected through the system portal.",
-                            wireless_display_core::CaptureKind::X11 => "Local test active · Capturing the entire X11 desktop.",
-                            wireless_display_core::CaptureKind::Dummy => "Local test active · Using simulated video.",
+                            viewhop_core::CaptureKind::Portal => "Local test active · Screen selected through the system portal.",
+                            viewhop_core::CaptureKind::X11 => "Local test active · Capturing the entire X11 desktop.",
+                            viewhop_core::CaptureKind::Dummy => "Local test active · Using simulated video.",
                         });
                     }
                 },
@@ -631,11 +631,11 @@ pub fn build(
                 AppEvent::Media(MediaEvent::Packets(count)) => packets.set_text(&format!("RTP packets sent: {count}")),
                 AppEvent::Media(MediaEvent::Warning(message) | MediaEvent::Error(message)) | AppEvent::Warning(message) | AppEvent::Error(message) => notice.set_text(&message),
                 AppEvent::DiagnosticResult(caps) => text.buffer().set_text(&caps.to_string()),
-                AppEvent::ShutdownComplete => { tracing::info!(target: "wireless_display::ui", "Cooperative shutdown complete"); application.quit(); return; },
+                AppEvent::ShutdownComplete => { tracing::info!(target: "viewhop::ui", "Cooperative shutdown complete"); application.quit(); return; },
                 _ => {}
             }
         }
-        tracing::error!(target: "wireless_display::ui", "Backend event channel closed");
+        tracing::error!(target: "viewhop::ui", "Backend event channel closed");
         application.quit();
     });
     window.present();

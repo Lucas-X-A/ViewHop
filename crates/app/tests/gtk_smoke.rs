@@ -3,12 +3,10 @@ use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
-use wireless_display_app::coordinator::Backend;
-use wireless_display_app::ui;
-use wireless_display_core::{
-    AppCommand, AppEvent, AppState, CaptureRequest, SessionState, protocol,
-};
-use wireless_display_platform::environment::DesktopEnvironment;
+use viewhop_app::coordinator::Backend;
+use viewhop_app::ui;
+use viewhop_core::{AppCommand, AppEvent, AppState, CaptureRequest, SessionState, protocol};
+use viewhop_platform::environment::DesktopEnvironment;
 
 fn button_named(widget: &gtk::Widget, text: &str) -> Option<gtk::Button> {
     if let Some(button) = widget.downcast_ref::<gtk::Button>()
@@ -45,7 +43,7 @@ fn dropdown_in(widget: &gtk::Widget) -> Option<gtk::DropDown> {
 #[ignore = "requires a display; run with Xvfb and --test-threads=1"]
 fn gtk_dummy_vertical_slice() {
     let application = gtk::Application::builder()
-        .application_id("org.example.WirelessDisplay.SmokeTest")
+        .application_id("org.example.ViewHop.SmokeTest")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     let backend = Rc::new(RefCell::new(None::<Backend>));
@@ -209,7 +207,7 @@ fn gtk_dummy_vertical_slice() {
         });
         glib::timeout_add_local_once(Duration::from_secs(20), move || timeout_application.quit());
     });
-    application.run_with_args(&["wireless-display-smoke"]);
+    application.run_with_args(&["viewhop-smoke"]);
     if let Some(backend) = backend.borrow_mut().take() {
         backend.join();
     }

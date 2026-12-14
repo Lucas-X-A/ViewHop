@@ -1,7 +1,7 @@
 use std::env;
 use std::path::PathBuf;
-use wireless_display_core::traits::AudioCapture;
-use wireless_display_core::{AudioCapabilities, SessionType};
+use viewhop_core::traits::AudioCapture;
+use viewhop_core::{AudioCapabilities, SessionType};
 
 #[derive(Clone, Debug)]
 pub struct DesktopEnvironment {

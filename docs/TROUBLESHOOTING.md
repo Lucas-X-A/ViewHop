@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Run `wireless-display --diagnostics`. No GTK window is required.
+Run `viewhop --diagnostics`. No GTK window is required.
 
 **Wi-Fi P2P not detected:** verify adapter/driver support and whether
 NetworkManager manages the device. DeviceType 30 identifies WifiP2P; a regular
@@ -60,14 +60,14 @@ interfaces had the prefix p2p-wlp0s20-. The administrator can allow only that TV
 RTSP control on that adapter with:
 
 ```sh
-sudo ufw allow in on p2p-wlp0s20-+ proto tcp from 192.168.49.1 to 192.168.49.10 port 7236 comment 'WirelessDisplay RTSP P2P'
+sudo ufw allow in on p2p-wlp0s20-+ proto tcp from 192.168.49.1 to 192.168.49.10 port 7236 comment 'ViewHop RTSP P2P'
 ```
 
 The trailing `+` covers the numeric suffix that changes on each group formation.
 The rule persists in UFW; to remove it, use:
 
 ```sh
-sudo ufw delete allow in on p2p-wlp0s20-+ proto tcp from 192.168.49.1 to 192.168.49.10 port 7236 comment 'WirelessDisplay RTSP P2P'
+sudo ufw delete allow in on p2p-wlp0s20-+ proto tcp from 192.168.49.1 to 192.168.49.10 port 7236 comment 'ViewHop RTSP P2P'
 ```
 
 These addresses and prefix belong to the observed case. On another host/group,
@@ -125,7 +125,7 @@ were lost. Refreshing the list or increasing the bitrate ceiling does not fix
 this radio failure. The app ends transmission when the group loses its IP;
 it does not ignore the loss or change drivers, power saving, or the firewall.
 
-Detailed logs: `RUST_LOG=wireless_display=debug wireless-display`. Before sharing
+Detailed logs: `RUST_LOG=viewhop=debug viewhop`. Before sharing
 logs, check local paths and library error details. Backend errors and major
 connection stages are also logged at the default level, in addition to window
 messages. These logs omit RTSP message bodies and peer addresses.

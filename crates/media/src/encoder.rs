@@ -1,6 +1,6 @@
 use crate::{MediaError, VideoProcessing, pipeline};
 use gst::prelude::*;
-use wireless_display_core::protocol::wfd::video::{H264Profile, VideoFormat, VideoMode};
+use viewhop_core::protocol::wfd::video::{H264Profile, VideoFormat, VideoMode};
 
 /// Supported 8-bit 4:2:0 inputs. Allocator padding can differ between formats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

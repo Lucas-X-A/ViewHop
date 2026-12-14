@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
-use wireless_display_core::traits::{CaptureBackend, CaptureLease};
-use wireless_display_core::{CaptureInfo, CaptureKind, CaptureRequest, CaptureSource, SessionType};
+use viewhop_core::traits::{CaptureBackend, CaptureLease};
+use viewhop_core::{CaptureInfo, CaptureKind, CaptureRequest, CaptureSource, SessionType};
 use zbus::{Connection, OwnedObjectPath, OwnedVariant, Proxy, Str};
 
 #[derive(Debug, thiserror::Error)]
@@ -38,15 +38,21 @@ impl PortalError {
     fn unavailable(&self) -> bool {
         match self {
             Self::Portal(ashpd::Error::PortalNotFound(_)) | Self::Unsupported => true,
-            Self::Portal(ashpd::Error::Zbus(zbus::Error::FDO(error))) => matches!(
-                error.as_ref(),
+            Self::Portal(ashpd::Error::Zbus(zbus::Error::FDO(error))) => match error.as_ref() {
                 zbus::fdo::Error::ServiceUnknown(_)
-                    | zbus::fdo::Error::NameHasNoOwner(_)
-                    | zbus::fdo::Error::UnknownObject(_)
-                    | zbus::fdo::Error::UnknownInterface(_)
-                    | zbus::fdo::Error::UnknownMethod(_)
-                    | zbus::fdo::Error::UnknownProperty(_)
-            ),
+                | zbus::fdo::Error::NameHasNoOwner(_)
+                | zbus::fdo::Error::UnknownObject(_)
+                | zbus::fdo::Error::UnknownInterface(_)
+                | zbus::fdo::Error::UnknownMethod(_)
+                | zbus::fdo::Error::UnknownProperty(_) => true,
+                // ashpd 0.14 builds proxies with CacheProperties::Yes, so zbus 6
+                // surfaces GDBus's missing-interface InvalidArgs before ashpd maps
+                // it to PortalNotFound.
+                zbus::fdo::Error::InvalidArgs(details) => {
+                    details.contains("org.freedesktop.portal.ScreenCast")
+                }
+                _ => false,
+            },
             _ => false,
         }
     }
@@ -179,7 +185,7 @@ async fn start_with_serial(
 ) -> Result<PortalStream, PortalError> {
     static REQUEST_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let token = format!(
-        "wireless_display_{}_{}",
+        "viewhop_{}_{}",
         std::process::id(),
         REQUEST_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     );
@@ -266,7 +272,7 @@ impl CaptureBackend for PortalCaptureBackend {
         };
         match result {
             Ok((stream, fd)) => {
-                tracing::info!(target: "wireless_display::portal", "Obtained restricted portal stream");
+                tracing::info!(target: "viewhop::portal", "Obtained restricted portal stream");
                 Ok(SelectedCapture {
                     source: CaptureSource::PipeWire {
                         remote: Arc::new(fd),
@@ -360,6 +366,24 @@ mod tests {
         let portal_error =
             |error: zbus::fdo::Error| PortalError::Portal(ashpd::Error::Zbus(error.into()));
         assert!(portal_error(zbus::fdo::Error::ServiceUnknown(String::new())).unavailable());
+        assert!(
+            portal_error(zbus::fdo::Error::InvalidArgs(
+                "Nenhuma interface “org.freedesktop.portal.ScreenCast”".into(),
+            ))
+            .unavailable()
+        );
+        assert!(
+            portal_error(zbus::fdo::Error::InvalidArgs(
+                "No such interface 'org.freedesktop.portal.ScreenCast'".into(),
+            ))
+            .unavailable()
+        );
+        assert!(
+            !portal_error(zbus::fdo::Error::InvalidArgs(
+                "Invalid monitor option".into(),
+            ))
+            .unavailable()
+        );
         assert!(!portal_error(zbus::fdo::Error::AccessDenied(String::new())).unavailable());
         assert!(PortalError::Unsupported.unavailable());
     }

@@ -3,16 +3,16 @@ use gtk::prelude::*;
 use std::cell::RefCell;
 use std::process::ExitCode;
 use std::rc::Rc;
-use wireless_display_app::coordinator::Backend;
-use wireless_display_app::{diagnostics, ui};
-use wireless_display_core::{APP_ID, SessionType};
-use wireless_display_platform::environment::DesktopEnvironment;
+use viewhop_app::coordinator::Backend;
+use viewhop_app::{diagnostics, ui};
+use viewhop_core::{APP_ID, APP_NAME, SessionType};
+use viewhop_platform::environment::DesktopEnvironment;
 
 fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "wireless_display=info".into()),
+                .unwrap_or_else(|_| "viewhop=info".into()),
         )
         .with_target(true)
         .with_writer(std::io::stderr)
@@ -20,7 +20,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            tracing::error!(target: "wireless_display::ui", "{error}");
+            tracing::error!(target: "viewhop::ui", "{error}");
             ExitCode::FAILURE
         }
     }
@@ -39,7 +39,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "--version" => {
                 writeln!(
                     std::io::stdout(),
-                    "WirelessDisplay {}",
+                    "{APP_NAME} {}",
                     env!("CARGO_PKG_VERSION")
                 )?;
                 return Ok(());
@@ -47,7 +47,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "--help" | "-h" => {
                 writeln!(
                     std::io::stdout(),
-                    "wireless-display [--dummy] [--diagnostics] [--version]\n--dummy: UI, simulated connection, and videotestsrc\n--diagnostics: actual system capabilities in the terminal, without opening GTK"
+                    "viewhop [--dummy] [--diagnostics] [--version]\n--dummy: UI, simulated connection, and videotestsrc\n--diagnostics: actual system capabilities in the terminal, without opening GTK"
                 )?;
                 return Ok(());
             }
@@ -97,12 +97,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 *holder.borrow_mut() = Some(worker);
             }
             Err(error) => {
-                tracing::error!(target: "wireless_display::ui", %error, "Backend unavailable");
+                tracing::error!(target: "viewhop::ui", %error, "Backend unavailable");
                 application.quit();
             }
         }
     });
-    let exit = application.run_with_args(&["wireless-display"]);
+    let exit = application.run_with_args(&["viewhop"]);
     if let Some(worker) = backend.borrow_mut().take() {
         worker.join();
     }

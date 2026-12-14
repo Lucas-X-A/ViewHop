@@ -3,11 +3,9 @@ use gtk::{gio, glib};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
-use wireless_display_app::ui;
-use wireless_display_core::protocol::wfd::video::{
-    H264Profile, StreamingInfo, VideoFormat, VideoMode,
-};
-use wireless_display_core::{
+use viewhop_app::ui;
+use viewhop_core::protocol::wfd::video::{H264Profile, StreamingInfo, VideoFormat, VideoMode};
+use viewhop_core::{
     AppCommand, AppEvent, AppState, CaptureState, DeviceId, PeerType, SessionState, WfdCapability,
     WirelessDisplayDevice,
 };
@@ -78,7 +76,7 @@ async fn state(
 #[ignore = "requires a display; run with Xvfb and --test-threads=1"]
 fn gtk_session_actions_and_disclosure() {
     let application = gtk::Application::builder()
-        .application_id("org.example.WirelessDisplay.PresentationTest")
+        .application_id("org.example.ViewHop.PresentationTest")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     let completed = Rc::new(Cell::new(false));
@@ -197,6 +195,6 @@ fn gtk_session_actions_and_disclosure() {
         });
         glib::timeout_add_local_once(Duration::from_secs(15), move || timeout_application.quit());
     });
-    application.run_with_args(&["wireless-display-presentation"]);
+    application.run_with_args(&["viewhop-presentation"]);
     assert!(completed.get(), "GTK presentation checks timed out");
 }

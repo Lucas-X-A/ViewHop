@@ -1,8 +1,8 @@
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
-use wireless_display_core::DiscoveryEvent;
-use wireless_display_core::traits::DeviceDiscovery;
-use wireless_display_platform::network::NetworkManagerService;
+use viewhop_core::DiscoveryEvent;
+use viewhop_core::traits::DeviceDiscovery;
+use viewhop_platform::network::NetworkManagerService;
 
 #[tokio::test]
 #[ignore = "requires real NetworkManager, Wi-Fi P2P hardware and user authorization"]

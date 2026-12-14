@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=WirelessDisplay
+Name=ViewHop
 Comment=Share your screen with Wi-Fi displays
-Exec=wireless-display
-Icon=org.example.WirelessDisplay
+Exec=viewhop
+Icon=org.example.ViewHop
 Terminal=false
 Categories=AudioVideo;Video;
 Keywords=Miracast;Wi-Fi;Display;Screen;Cast;

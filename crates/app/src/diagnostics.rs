@@ -1,9 +1,9 @@
-use wireless_display_core::SystemCapabilities;
-use wireless_display_core::traits::AudioCapture;
-use wireless_display_media::{self as media, EncoderSelector};
-use wireless_display_platform::capture::PortalCaptureBackend;
-use wireless_display_platform::environment::DesktopEnvironment;
-use wireless_display_platform::network::NetworkManagerService;
+use viewhop_core::SystemCapabilities;
+use viewhop_core::traits::AudioCapture;
+use viewhop_media::{self as media, EncoderSelector};
+use viewhop_platform::capture::PortalCaptureBackend;
+use viewhop_platform::environment::DesktopEnvironment;
+use viewhop_platform::network::NetworkManagerService;
 
 #[must_use]
 pub fn dummy_capabilities(environment: &DesktopEnvironment) -> SystemCapabilities {

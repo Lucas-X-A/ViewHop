@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
-use wireless_display_core::VideoStatistics;
-use wireless_display_core::protocol::wfd::quality::{QualitySample, QualityTarget};
-use wireless_display_core::protocol::wfd::video::{VideoFormat, VideoMode};
+use viewhop_core::VideoStatistics;
+use viewhop_core::protocol::wfd::quality::{QualitySample, QualityTarget};
+use viewhop_core::protocol::wfd::video::{VideoFormat, VideoMode};
 
 pub(crate) struct Telemetry {
     overruns: AtomicU64,
@@ -360,7 +360,7 @@ impl GstMediaPipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wireless_display_core::traits::MediaPipeline;
+    use viewhop_core::traits::MediaPipeline;
 
     #[test]
     fn rtcp_requires_peer_address_metadata_but_not_a_fixed_source_port() {
@@ -401,7 +401,7 @@ mod tests {
             let output = crate::pipeline::element("capsfilter").unwrap();
             let format = VideoFormat {
                 mode: VideoMode::Hd60,
-                profile: wireless_display_core::protocol::wfd::video::H264Profile::High,
+                profile: viewhop_core::protocol::wfd::video::H264Profile::High,
                 level: 2,
                 r2: false,
             };
@@ -422,7 +422,7 @@ mod tests {
                 streaming: false,
                 encoder: None,
                 control: None,
-                _source: wireless_display_core::CaptureSource::Test,
+                _source: viewhop_core::CaptureSource::Test,
             };
             let started = guard.start();
             let bus = guard.pipeline.bus().unwrap();

@@ -1,12 +1,12 @@
 [package]
-name = "wireless-display-platform"
+name = "viewhop-platform"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-wireless-display-core.workspace = true
+viewhop-core.workspace = true
 ashpd.workspace = true
 zbus.workspace = true
 tokio.workspace = true

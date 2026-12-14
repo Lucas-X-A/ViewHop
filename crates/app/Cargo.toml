@@ -1,18 +1,18 @@
 [package]
-name = "wireless-display-app"
+name = "viewhop-app"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "wireless-display"
+name = "viewhop"
 path = "src/main.rs"
 
 [dependencies]
-wireless-display-core.workspace = true
-wireless-display-platform.workspace = true
-wireless-display-media.workspace = true
+viewhop-core.workspace = true
+viewhop-platform.workspace = true
+viewhop-media.workspace = true
 gtk.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

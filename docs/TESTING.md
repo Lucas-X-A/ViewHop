@@ -23,11 +23,11 @@ base/good plugins are required.
 Run on a dedicated Xvfb display with a private session bus:
 
 ```sh
-GTK_A11Y=none xvfb-run -a -s '-screen 0 1920x1080x24' dbus-run-session --config-file=crates/app/tests/session-bus.conf -- cargo test -p wireless-display-app --test gtk_smoke -- --ignored --test-threads=1
-GTK_A11Y=none xvfb-run -a -s '-screen 0 1920x1080x24' dbus-run-session --config-file=crates/app/tests/session-bus.conf -- cargo test -p wireless-display-app --test gtk_presentation -- --ignored --test-threads=1
-xvfb-run -a dbus-run-session --config-file=crates/app/tests/session-bus.conf -- cargo test -p wireless-display-app --test x11_fallback -- --ignored
-xvfb-run -a cargo test -p wireless-display-media --test x11_capture -- --ignored
-dbus-run-session --config-file=crates/app/tests/session-bus.conf -- cargo test -p wireless-display-platform --lib on_dbus -- --ignored --test-threads=1
+GTK_A11Y=none xvfb-run -a -s '-screen 0 1920x1080x24' dbus-run-session --config-file=crates/app/tests/session-bus.conf -- cargo test -p viewhop-app --test gtk_smoke -- --ignored --test-threads=1
+GTK_A11Y=none xvfb-run -a -s '-screen 0 1920x1080x24' dbus-run-session --config-file=crates/app/tests/session-bus.conf -- cargo test -p viewhop-app --test gtk_presentation -- --ignored --test-threads=1
+xvfb-run -a dbus-run-session --config-file=crates/app/tests/session-bus.conf -- cargo test -p viewhop-app --test x11_fallback -- --ignored
+xvfb-run -a cargo test -p viewhop-media --test x11_capture -- --ignored
+dbus-run-session --config-file=crates/app/tests/session-bus.conf -- cargo test -p viewhop-platform --lib on_dbus -- --ignored --test-threads=1
 ```
 
 The GTK test opens a window on the main thread, receives backend events from
@@ -57,7 +57,7 @@ without misreporting it as an IP change.
 Real discovery, only with hardware and authorization to start a search:
 
 ```sh
-cargo test -p wireless-display-platform --test p2p_discovery -- --ignored
+cargo test -p viewhop-platform --test p2p_discovery -- --ignored
 ```
 
 This test calls StartFind, waits three seconds, and cancels/awaits StopFind.
@@ -71,8 +71,8 @@ It validates incorrect CSeq and rejects disallowed ports/destinations. Requires
 H.264, h264parse, mpegtsmux, rtpmp2tpay, rtpbin, UDP, and a test H.264 decoder.
 
 ```sh
-cargo test -p wireless-display-app --lib mirroring::tests
-cargo test -p wireless-display-media --lib streaming::tests
+cargo test -p viewhop-app --lib mirroring::tests
+cargo test -p viewhop-media --lib streaming::tests
 ```
 
 The media test sends real RTP, confirms MPEG-TS and RTCP, and uses another
@@ -82,7 +82,7 @@ This does not authorize a TV connection or capture of the user's screen.
 
 ## Real integration (manual)
 
-1. Run `wireless-display --diagnostics` and record host capabilities.
+1. Run `viewhop --diagnostics` and record host capabilities.
 2. On X11 and Wayland, select a monitor through the portal; verify frames > 0.
 3. Stop and restart; cancel selection and verify capture does not start.
 4. Close the session from the desktop, disconnect the monitor, and test source removal.
@@ -113,7 +113,7 @@ mode and bitrate **target**, excluding transport overhead/peaks.
 For a physical test, close the old app and open the rebuilt binary:
 
 ```sh
-RUST_LOG=wireless_display=debug ./target/debug/wireless-display
+RUST_LOG=viewhop=debug ./target/debug/viewhop
 ```
 
 Choose 1080p, connect to the TV, and compare small text, scrolling, and motion.
@@ -140,7 +140,7 @@ Optional GPU processing has a separate synthetic test. Run only on a host with
 a compatible GPU, driver, live-mutable encoder, and postprocessor plugins:
 
 ```sh
-cargo test --locked -p wireless-display-media --lib streaming::tests::gpu_processing_encodes_and_preserves_live_bitrate_and_resolution_changes -- --ignored --exact
+cargo test --locked -p viewhop-media --lib streaming::tests::gpu_processing_encodes_and_preserves_live_bitrate_and_resolution_changes -- --ignored --exact
 ```
 
 It requires a validated GPU path and exercises conversion/scaling, encoding,
@@ -175,7 +175,7 @@ and fallback cause; DEBUG includes statistics.
 x264 is the first software alternative, with hardware still preferred. The Full
 HD target uses 8–16 Mbit/s; 720p/60 uses 8–12 Mbit/s. The preset change reduces CPU
 cost and can reduce compression efficiency. Reopen the rebuilt binary with
-`RUST_LOG=wireless_display=debug` for retesting.
+`RUST_LOG=viewhop=debug` for retesting.
 
 ### Adaptive 1080p/30 bitrate
 
