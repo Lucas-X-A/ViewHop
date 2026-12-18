@@ -1,14 +1,34 @@
+use crate::layout::ClampLayout;
+use crate::layout::ResponsiveRow;
 use gtk::glib;
 use gtk::prelude::*;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 use tokio::sync::mpsc;
+use viewhop_core::APP_NAME;
+use viewhop_core::AppCommand;
+use viewhop_core::AppEvent;
+use viewhop_core::AppState;
+use viewhop_core::CaptureKind;
+use viewhop_core::CaptureRequest;
+use viewhop_core::CaptureState;
+use viewhop_core::DeviceId;
+use viewhop_core::MediaEvent;
+use viewhop_core::PeerType;
+use viewhop_core::SessionState;
+use viewhop_core::SessionType;
+use viewhop_core::SystemCapabilities;
+use viewhop_core::protocol::wfd::video::StreamingInfo;
 use viewhop_core::protocol::wfd::video::VideoMode;
-use viewhop_core::{
-    APP_NAME, AppCommand, AppEvent, CaptureRequest, CaptureState, DeviceId, MediaEvent, PeerType,
-    SessionState,
-};
+use viewhop_platform::environment::DesktopEnvironment;
+
+const CONTENT_MAX_WIDTH: i32 = 660;
+const DEVICE_ROW_MIN_LEAD: i32 = 210;
+const SETTING_ROW_MIN_LEAD: i32 = 190;
+const SESSION_ROW_MIN_LEAD: i32 = 210;
 
 struct DeviceRow {
     row: gtk::ListBoxRow,
@@ -19,13 +39,212 @@ struct DeviceRow {
     eligible: bool,
 }
 
-fn send(commands: &mpsc::Sender<AppCommand>, command: AppCommand, notice: &gtk::Label) {
-    if commands.try_send(command).is_err() {
-        notice.set_text("Backend busy or stopped. Please try again.");
+fn accessible_button(visible_label: &str, accessible_label: &str) -> gtk::Button {
+    let escaped = glib::markup_escape_text(accessible_label);
+    let xml = format!(
+        r#"<interface>
+            <object class="GtkButton" id="button">
+                <accessibility>
+                    <property name="label">{escaped}</property>
+                </accessibility>
+            </object>
+        </interface>"#
+    );
+    let builder = gtk::Builder::from_string(&xml);
+    let button: gtk::Button = builder
+        .object("button")
+        .expect("accessible button in builder template");
+    button.set_label(visible_label);
+    button
+}
+
+fn accessible_icon_button(icon_name: &str, accessible_label: &str) -> gtk::Button {
+    let escaped = glib::markup_escape_text(accessible_label);
+    let xml = format!(
+        r#"<interface>
+            <object class="GtkButton" id="button">
+                <accessibility>
+                    <property name="label">{escaped}</property>
+                </accessibility>
+            </object>
+        </interface>"#
+    );
+    let builder = gtk::Builder::from_string(&xml);
+    let button: gtk::Button = builder
+        .object("button")
+        .expect("accessible icon button in builder template");
+    button.set_icon_name(icon_name);
+    button
+}
+
+fn build_session_header_widgets() -> (gtk::Label, gtk::Button) {
+    let builder = gtk::Builder::from_string(
+        r#"<interface>
+            <object class="GtkLabel" id="status"/>
+            <object class="GtkButton" id="disconnect">
+                <accessibility>
+                    <relation name="described-by">status</relation>
+                </accessibility>
+            </object>
+        </interface>"#,
+    );
+    let status: gtk::Label = builder.object("status").expect("session status label");
+    status.set_xalign(0.0);
+    status.set_wrap(true);
+    status.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    status.add_css_class("wd-section-title");
+    let disconnect: gtk::Button = builder.object("disconnect").expect("session action button");
+    disconnect.set_label("Stop sharing");
+    (status, disconnect)
+}
+
+fn build_device_row_widgets() -> (gtk::Label, gtk::Label, gtk::Button) {
+    let builder = gtk::Builder::from_string(
+        r#"<interface>
+            <object class="GtkLabel" id="name"/>
+            <object class="GtkLabel" id="kind"/>
+            <object class="GtkButton" id="connect">
+                <accessibility>
+                    <relation name="described-by">name</relation>
+                </accessibility>
+            </object>
+        </interface>"#,
+    );
+    let name: gtk::Label = builder.object("name").expect("device name label");
+    let kind: gtk::Label = builder.object("kind").expect("device kind label");
+    let connect: gtk::Button = builder.object("connect").expect("device action button");
+    for text_label in [&name, &kind] {
+        text_label.set_xalign(0.0);
+        text_label.set_wrap(true);
+        text_label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    }
+    (name, kind, connect)
+}
+
+fn build_labelled_list(title_text: &str) -> (gtk::Label, gtk::ListBox) {
+    let builder = gtk::Builder::from_string(
+        r#"<interface>
+            <object class="GtkLabel" id="title"/>
+            <object class="GtkListBox" id="list">
+                <accessibility>
+                    <relation name="labelled-by">title</relation>
+                </accessibility>
+            </object>
+        </interface>"#,
+    );
+    let title: gtk::Label = builder.object("title").expect("list title label");
+    title.set_text(title_text);
+    title.set_xalign(0.0);
+    title.set_wrap(true);
+    title.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    title.add_css_class("wd-section-title");
+    let list: gtk::ListBox = builder.object("list").expect("labelled list box");
+    (title, list)
+}
+
+fn build_labelled_text_view(title_text: &str) -> (gtk::Label, gtk::TextView) {
+    let builder = gtk::Builder::from_string(
+        r#"<interface>
+            <object class="GtkLabel" id="title"/>
+            <object class="GtkTextView" id="view">
+                <accessibility>
+                    <relation name="labelled-by">title</relation>
+                </accessibility>
+            </object>
+        </interface>"#,
+    );
+    let title: gtk::Label = builder.object("title").expect("text view title label");
+    title.set_text(title_text);
+    title.set_xalign(0.0);
+    title.set_wrap(true);
+    title.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    title.add_css_class("wd-heading");
+    let view: gtk::TextView = builder.object("view").expect("labelled text view");
+    view.set_editable(false);
+    view.set_cursor_visible(false);
+    view.set_monospace(true);
+    view.set_wrap_mode(gtk::WrapMode::WordChar);
+    view.set_top_margin(10);
+    view.set_bottom_margin(10);
+    view.set_left_margin(12);
+    view.set_right_margin(12);
+    (title, view)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoticeSeverity {
+    Info,
+    Warning,
+    Error,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PlatformNotice {
+    severity: NoticeSeverity,
+    title: &'static str,
+    body: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EmptyReason {
+    Initial,
+    Searching,
+    CompletedEmpty,
+    UserStopped,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum X11Confirmation {
+    #[default]
+    None,
+    Unconfirmed,
+    Fallback,
+}
+
+enum ConfirmTarget {
+    Device(DeviceId),
+    LocalCapture,
+}
+
+struct ActiveConfirmDialog {
+    dialog: gtk::Window,
+    target: ConfirmTarget,
+}
+
+#[derive(Default)]
+struct UiState {
+    app: AppState,
+    device_names: HashMap<DeviceId, String>,
+    requested_mode: Option<VideoMode>,
+    negotiated: Option<StreamingInfo>,
+    found_during_search: bool,
+    user_stopped_search: bool,
+    empty_reason: Option<EmptyReason>,
+    x11_confirmation: X11Confirmation,
+    capture_backend: Option<CaptureKind>,
+}
+
+impl UiState {
+    #[must_use]
+    fn current_empty_reason(&self) -> EmptyReason {
+        if self.app.discovering {
+            EmptyReason::Searching
+        } else {
+            self.empty_reason.unwrap_or(EmptyReason::Initial)
+        }
     }
 }
 
-fn label(text: &str) -> gtk::Label {
+fn send_command(commands: &mpsc::Sender<AppCommand>, command: AppCommand, notice: &NoticeWidgets) {
+    if commands.try_send(command).is_err() {
+        notice.show(
+            NoticeSeverity::Error,
+            "Backend busy or stopped. Please try again.",
+        );
+    }
+}
+
+fn wrapped_label(text: &str) -> gtk::Label {
     gtk::Label::builder()
         .label(text)
         .xalign(0.0)
@@ -34,31 +253,287 @@ fn label(text: &str) -> gtk::Label {
         .build()
 }
 
-fn card() -> gtk::Box {
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    content.add_css_class("wd-card");
-    content
+fn single_line_label(text: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .single_line_mode(true)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .build()
 }
 
 fn heading(text: &str) -> gtk::Label {
-    let title = label(text);
+    let title = wrapped_label(text);
     title.add_css_class("wd-heading");
     title
 }
 
-fn device_description(peer_type: PeerType, eligible: bool) -> (&'static str, &'static str) {
+fn section_title(text: &str) -> gtk::Label {
+    let title = wrapped_label(text);
+    title.add_css_class("wd-section-title");
+    title
+}
+
+#[must_use]
+fn device_description(peer_type: PeerType, eligible: bool) -> (&'static str, &'static str, bool) {
     match (peer_type, eligible) {
-        (PeerType::WirelessDisplayReceiver, true) => {
-            ("Miracast display · Available", "video-display-symbolic")
-        }
+        (PeerType::WirelessDisplayReceiver, true) => (
+            "Miracast display · Available",
+            "video-display-symbolic",
+            false,
+        ),
         (PeerType::WirelessDisplayReceiver, false) => (
             "Miracast display · Not available for a new session",
             "video-display-symbolic",
+            true,
         ),
         (PeerType::UnknownP2P, _) => (
             "Wi-Fi Direct device · Miracast support unconfirmed",
-            "dialog-question-symbolic",
+            "network-wireless-symbolic",
+            true,
         ),
+    }
+}
+
+#[must_use]
+fn device_action_tooltip(name: &str, peer_type: PeerType, eligible: bool, dummy: bool) -> String {
+    match (peer_type, eligible, dummy) {
+        (PeerType::WirelessDisplayReceiver, true, true) => {
+            format!("Start a simulated connection to {name}. No video is sent.")
+        }
+        (PeerType::WirelessDisplayReceiver, true, false) => {
+            format!("Choose a screen to share with {name}. Only video will be shared.")
+        }
+        (PeerType::WirelessDisplayReceiver, false, _) => {
+            format!("{name} is not available for a new session.")
+        }
+        (PeerType::UnknownP2P, _, _) => {
+            format!("{name} does not advertise Miracast support.")
+        }
+    }
+}
+
+#[must_use]
+fn has_monitor_portal(caps: &SystemCapabilities) -> bool {
+    caps.portal_available && caps.source_types.iter().any(|kind| kind == "Monitor")
+}
+
+#[must_use]
+fn is_x11_fallback(caps: &SystemCapabilities, dummy: bool) -> bool {
+    !dummy && caps.session_type == SessionType::X11 && !has_monitor_portal(caps)
+}
+
+#[must_use]
+fn initial_x11_confirmation(session_type: SessionType, dummy: bool) -> X11Confirmation {
+    if !dummy && session_type == SessionType::X11 {
+        X11Confirmation::Unconfirmed
+    } else {
+        X11Confirmation::None
+    }
+}
+
+#[must_use]
+fn confirmation_from_capabilities(caps: &SystemCapabilities, dummy: bool) -> X11Confirmation {
+    if is_x11_fallback(caps, dummy) {
+        X11Confirmation::Fallback
+    } else {
+        X11Confirmation::None
+    }
+}
+
+fn display_session_hint(display: &gtk::gdk::Display) -> SessionType {
+    let name = display.type_().name();
+    if name.contains("Wayland") {
+        SessionType::Wayland
+    } else if name.contains("X11") {
+        SessionType::X11
+    } else {
+        SessionType::Unknown
+    }
+}
+
+#[must_use]
+fn platform_notice(caps: &SystemCapabilities, dummy: bool) -> Option<PlatformNotice> {
+    if dummy {
+        return None;
+    }
+    if caps.session_type == SessionType::Wayland && !has_monitor_portal(caps) {
+        return Some(PlatformNotice {
+            severity: NoticeSeverity::Warning,
+            title: "ScreenCast Portal unavailable",
+            body: "Wayland requires an XDG Desktop Portal ScreenCast backend. Install or configure one for your desktop before sharing.",
+        });
+    }
+    if caps.p2p_interfaces.is_empty() {
+        return Some(PlatformNotice {
+            severity: NoticeSeverity::Warning,
+            title: "No Wi-Fi Direct adapter detected",
+            body: "Miracast discovery requires a NetworkManager Wi-Fi P2P interface. Open Tools & diagnostics for details.",
+        });
+    }
+    if is_x11_fallback(caps, dummy) {
+        return Some(PlatformNotice {
+            severity: NoticeSeverity::Info,
+            title: "Full-desktop capture on X11",
+            body: "ScreenCast Portal is unavailable. Sharing or local capture will capture your entire X11 desktop across all monitors.",
+        });
+    }
+    None
+}
+
+#[must_use]
+fn format_device_summary(total: usize, available: usize, discovering: bool, dummy: bool) -> String {
+    if total == 0 {
+        if discovering {
+            "Searching nearby for up to two minutes…".to_owned()
+        } else if dummy {
+            "Demo mode · Simulated devices and test video. No video is sent to a TV.".to_owned()
+        } else {
+            "Open Screen Share or Miracast on your TV before searching.".to_owned()
+        }
+    } else {
+        let devices_word = if total == 1 { "device" } else { "devices" };
+        let prefix = if discovering { "Searching · " } else { "" };
+        format!("{prefix}{total} {devices_word} found · {available} available")
+    }
+}
+
+#[must_use]
+fn format_stream_summary(info: &StreamingInfo, paused: bool) -> String {
+    let verb = if paused { "Paused at" } else { "Streaming at" };
+    let (width, height) = info.video.mode.size();
+    format!(
+        "{verb} {width} × {height} · {} fps · {:.1} Mbit/s target",
+        info.video.mode.fps(),
+        f64::from(info.bitrate_kbps) / 1000.0
+    )
+}
+
+#[must_use]
+fn format_preference_difference(
+    requested: Option<VideoMode>,
+    negotiated: VideoMode,
+) -> Option<String> {
+    let requested = requested?;
+    if requested == negotiated {
+        None
+    } else {
+        Some(format!(
+            "Preferred mode ({}) remains unchanged for the next session.",
+            requested.label()
+        ))
+    }
+}
+
+#[must_use]
+fn session_headline(session: &SessionState, device_name: &str) -> String {
+    match session {
+        SessionState::Idle | SessionState::Discovering => String::new(),
+        SessionState::DeviceSelected(_) | SessionState::Connecting(_) => {
+            format!("Preparing to share with {device_name}…")
+        }
+        SessionState::Negotiating(_) => format!("Connecting to {device_name}…"),
+        SessionState::Streaming {
+            simulated: true, ..
+        } => format!("Simulated session with {device_name}"),
+        SessionState::Streaming {
+            simulated: false, ..
+        } => format!("Sharing with {device_name}"),
+        SessionState::Paused(_) => format!("Paused by {device_name}"),
+        SessionState::Disconnecting => "Stopping screen sharing…".to_owned(),
+        SessionState::Error(_) => "Sharing stopped".to_owned(),
+    }
+}
+
+#[must_use]
+fn session_description(session: &SessionState, dummy: bool) -> String {
+    match session {
+        SessionState::Idle | SessionState::Discovering => String::new(),
+        SessionState::DeviceSelected(_) | SessionState::Connecting(_) => {
+            if dummy {
+                "Starting simulated connection… You can cancel at any time.".to_owned()
+            } else {
+                "Select a monitor if prompted by the system. Only video will be shared.".to_owned()
+            }
+        }
+        SessionState::Negotiating(_) => {
+            "Waiting for the receiver to accept the video settings.".to_owned()
+        }
+        SessionState::Streaming {
+            simulated: true, ..
+        } => "This connection is simulated. No video is sent to a TV.".to_owned(),
+        SessionState::Streaming {
+            simulated: false, ..
+        } => "Sending video to the receiver. Audio is not shared.".to_owned(),
+        SessionState::Paused(_) => {
+            "The receiver paused playback. Stop sharing to end the connection.".to_owned()
+        }
+        SessionState::Disconnecting => {
+            "Closing capture and releasing the Wi-Fi Direct connection.".to_owned()
+        }
+        SessionState::Error(error) => error.clone(),
+    }
+}
+
+#[must_use]
+fn empty_state_copy(
+    reason: EmptyReason,
+    dummy: bool,
+) -> (&'static str, &'static str, &'static str) {
+    match reason {
+        EmptyReason::Initial => (
+            "video-display-symbolic",
+            "Ready to search",
+            if dummy {
+                "Choose Search for devices to discover the simulated display."
+            } else {
+                "Open Screen Share on your TV, then choose Search for devices."
+            },
+        ),
+        EmptyReason::Searching => (
+            "network-wireless-symbolic",
+            "Looking for displays…",
+            "Keep Screen Share or Miracast open on your TV. Available receivers appear here.",
+        ),
+        EmptyReason::CompletedEmpty => (
+            "network-wireless-offline-symbolic",
+            "No displays found",
+            "Check that Screen Share or Miracast is open on your TV, then search again.",
+        ),
+        EmptyReason::UserStopped => (
+            "video-display-symbolic",
+            "Search stopped",
+            "Choose Search for devices to look for nearby displays again.",
+        ),
+    }
+}
+
+#[must_use]
+fn capture_status_text(
+    state: &CaptureState,
+    backend: Option<CaptureKind>,
+    live_session: bool,
+    dummy: bool,
+) -> &'static str {
+    if live_session {
+        return "Screen capture is in use by the sharing session.";
+    }
+    match state {
+        CaptureState::Stopped => "No local capture test running.",
+        CaptureState::Selecting | CaptureState::Ready => {
+            if dummy {
+                "Preparing simulated test video…"
+            } else {
+                "Select a screen in the system dialog…"
+            }
+        }
+        CaptureState::Running => match backend {
+            Some(CaptureKind::Portal) => {
+                "Capturing monitor through the system portal (no preview or file)."
+            }
+            Some(CaptureKind::X11) => "Capturing the entire X11 desktop (no preview or file).",
+            Some(CaptureKind::Dummy) => "Capturing simulated test video (no preview or file).",
+            None => "Local capture test running (no preview or file).",
+        },
     }
 }
 
@@ -107,6 +582,192 @@ fn refresh_modes(
     *modes.borrow_mut() = available;
 }
 
+#[derive(Clone)]
+struct NoticeWidgets {
+    container: gtk::Box,
+    icon: gtk::Image,
+    label: gtk::Label,
+    severity: Rc<Cell<Option<NoticeSeverity>>>,
+}
+
+impl NoticeWidgets {
+    fn show(&self, severity: NoticeSeverity, message: &str) {
+        self.container.remove_css_class("wd-notice-info");
+        self.container.remove_css_class("wd-notice-warning");
+        self.container.remove_css_class("wd-notice-error");
+        let (class, icon_name) = match severity {
+            NoticeSeverity::Info => ("wd-notice-info", "dialog-information-symbolic"),
+            NoticeSeverity::Warning => ("wd-notice-warning", "dialog-warning-symbolic"),
+            NoticeSeverity::Error => ("wd-notice-error", "dialog-error-symbolic"),
+        };
+        self.container.add_css_class(class);
+        self.icon.set_icon_name(Some(icon_name));
+        self.label.set_text(message);
+        let visible = !message.is_empty();
+        self.severity.set(visible.then_some(severity));
+        self.container.set_visible(visible);
+    }
+
+    fn clear(&self) {
+        self.label.set_text("");
+        self.severity.set(None);
+        self.container.set_visible(false);
+    }
+
+    fn clear_for_session_error(&self, message: &str) {
+        if self.container.is_visible()
+            && (self.severity.get() == Some(NoticeSeverity::Error) || self.label.text() == message)
+        {
+            self.clear();
+        }
+    }
+
+    #[must_use]
+    fn is_visible(&self) -> bool {
+        self.container.is_visible()
+    }
+}
+
+struct ConfirmDialogSpec {
+    title: &'static str,
+    body: String,
+    confirm_label: &'static str,
+    target: ConfirmTarget,
+    return_focus: gtk::Widget,
+}
+
+fn confirm_x11_full_desktop(
+    parent: &gtk::ApplicationWindow,
+    active_confirm: &Rc<RefCell<Option<ActiveConfirmDialog>>>,
+    restore_focus: Rc<dyn Fn()>,
+    spec: ConfirmDialogSpec,
+    on_confirm: impl Fn() + 'static,
+) {
+    let previous = active_confirm.borrow_mut().take();
+    if let Some(prev) = previous {
+        prev.dialog.close();
+    }
+
+    let mut builder = gtk::Window::builder()
+        .transient_for(parent)
+        .modal(true)
+        .destroy_with_parent(true)
+        .title("Confirm full-desktop capture")
+        .default_width(420);
+    if let Some(app) = parent.application() {
+        builder = builder.application(&app);
+    }
+    let dialog = builder.build();
+    dialog.add_css_class("viewhop");
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    content.set_margin_top(20);
+    content.set_margin_bottom(20);
+    content.set_margin_start(20);
+    content.set_margin_end(20);
+
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
+    icon.set_pixel_size(20);
+    icon.set_valign(gtk::Align::Center);
+    header.append(&icon);
+    let title = section_title(spec.title);
+    header.append(&title);
+    content.append(&header);
+
+    let body = wrapped_label(&spec.body);
+    body.add_css_class("wd-secondary");
+    content.append(&body);
+
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    actions.set_halign(gtk::Align::End);
+    actions.set_margin_top(8);
+
+    let cancel = gtk::Button::with_label("Cancel");
+    let proceed = gtk::Button::with_label(spec.confirm_label);
+    proceed.add_css_class("suggested-action");
+    actions.append(&cancel);
+    actions.append(&proceed);
+    content.append(&actions);
+
+    dialog.set_child(Some(&content));
+
+    *active_confirm.borrow_mut() = Some(ActiveConfirmDialog {
+        dialog: dialog.clone(),
+        target: spec.target,
+    });
+
+    let confirmed = Rc::new(Cell::new(false));
+    {
+        let dialog_ref = dialog.clone();
+        cancel.connect_clicked(move |_| dialog_ref.close());
+    }
+    {
+        let dialog_ref = dialog.clone();
+        let confirmed = confirmed.clone();
+        let active_confirm = active_confirm.clone();
+        proceed.connect_clicked(move |_| {
+            confirmed.set(true);
+            let matches = active_confirm
+                .borrow()
+                .as_ref()
+                .is_some_and(|entry| entry.dialog == dialog_ref);
+            if matches {
+                active_confirm.borrow_mut().take();
+            }
+            dialog_ref.close();
+            on_confirm();
+        });
+    }
+    {
+        let confirmed = confirmed.clone();
+        let active_confirm = active_confirm.clone();
+        let return_focus = spec.return_focus;
+        dialog.connect_destroy(move |destroyed| {
+            let matches = active_confirm
+                .borrow()
+                .as_ref()
+                .is_some_and(|entry| entry.dialog == *destroyed);
+            if matches {
+                active_confirm.borrow_mut().take();
+            }
+            if !confirmed.get() {
+                let return_focus = return_focus.clone();
+                let restore_focus = restore_focus.clone();
+                glib::idle_add_local_once(move || {
+                    if return_focus.is_mapped() && return_focus.is_sensitive() {
+                        return_focus.grab_focus();
+                    } else {
+                        restore_focus();
+                    }
+                });
+            }
+        });
+    }
+    let shortcuts = gtk::ShortcutController::new();
+    shortcuts.set_scope(gtk::ShortcutScope::Local);
+    {
+        let dialog_ref = dialog.clone();
+        shortcuts.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string("Escape"),
+            Some(gtk::CallbackAction::new(move |_, _| {
+                dialog_ref.close();
+                glib::Propagation::Stop
+            })),
+        ));
+    }
+    dialog.add_controller(shortcuts);
+    dialog.present();
+    cancel.grab_focus();
+}
+
+fn focus_needs_restore(window: &gtk::ApplicationWindow) -> bool {
+    match gtk::prelude::GtkWindowExt::focus(window) {
+        None => true,
+        Some(widget) => !widget.is_mapped() || !widget.is_sensitive(),
+    }
+}
+
 pub fn build(
     application: &gtk::Application,
     commands: mpsc::Sender<AppCommand>,
@@ -116,12 +777,13 @@ pub fn build(
     let window = gtk::ApplicationWindow::builder()
         .application(application)
         .title(APP_NAME)
-        .default_width(780)
-        .default_height(760)
-        .width_request(560)
-        .height_request(420)
+        .default_width(620)
+        .default_height(540)
+        .width_request(400)
+        .height_request(380)
         .build();
     window.add_css_class("viewhop");
+
     let display = gtk::prelude::WidgetExt::display(&window);
     let stylesheet = gtk::CssProvider::new();
     stylesheet.load_from_data(include_str!("ui.css"));
@@ -136,11 +798,15 @@ pub fn build(
             gtk::style_context_remove_provider_for_display(&display, &stylesheet);
         });
     }
+
     let header = gtk::HeaderBar::new();
-    header.set_title_widget(Some(&heading(APP_NAME)));
+    let header_title = single_line_label(APP_NAME);
+    header_title.add_css_class("title");
+    header.set_title_widget(Some(&header_title));
     if dummy {
-        let badge = label("Demo mode");
+        let badge = single_line_label("Demo mode");
         badge.add_css_class("wd-badge");
+        badge.set_valign(gtk::Align::Center);
         badge.set_tooltip_text(Some(
             "Devices and connections are simulated. Local capture uses test video.",
         ));
@@ -148,119 +814,229 @@ pub fn build(
     }
     window.set_titlebar(Some(&header));
 
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 20);
-    root.set_margin_top(24);
-    root.set_margin_bottom(24);
-    root.set_margin_start(24);
-    root.set_margin_end(24);
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 16);
+    root.set_margin_top(16);
+    root.set_margin_bottom(20);
+    root.set_margin_start(16);
+    root.set_margin_end(16);
+
+    let clamp = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    clamp.set_layout_manager(Some(ClampLayout::new(CONTENT_MAX_WIDTH)));
+    clamp.append(&root);
+
     let page = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
-        .child(&root)
+        .child(&clamp)
         .build();
     window.set_child(Some(&page));
 
-    let intro = gtk::Box::new(gtk::Orientation::Horizontal, 16);
-    let hero_icon = gtk::Image::from_icon_name("video-display-symbolic");
-    hero_icon.set_pixel_size(32);
-    hero_icon.add_css_class("wd-hero-icon");
-    intro.append(&hero_icon);
-    let intro_text = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    intro_text.set_hexpand(true);
-    let title = label("Share your screen");
-    title.add_css_class("wd-title");
-    intro_text.append(&title);
-    let subtitle = label("Connect to a nearby TV or display using Wi-Fi Direct.");
-    subtitle.add_css_class("dim-label");
-    intro_text.append(&subtitle);
-    intro.append(&intro_text);
-    root.append(&intro);
-    let limitation = label(if dummy {
-        "Demo mode · Simulated connections and test video. No video is sent to a TV."
-    } else {
-        "Experimental · Video only. Audio sharing is not available yet."
-    });
-    limitation.add_css_class("dim-label");
-    limitation.add_css_class("wd-caption");
-    root.append(&limitation);
+    // Platform prerequisite notice (e.g. missing Wayland ScreenCast Portal or X11 full-desktop fallback).
+    let prereq_box = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    prereq_box.add_css_class("wd-notice");
+    prereq_box.set_visible(false);
+    let prereq_icon = gtk::Image::from_icon_name("dialog-information-symbolic");
+    prereq_icon.set_pixel_size(16);
+    prereq_icon.set_valign(gtk::Align::Start);
+    prereq_icon.set_margin_top(2);
+    prereq_box.append(&prereq_icon);
+    let prereq_text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    prereq_text.set_hexpand(true);
+    let prereq_title = heading("");
+    let prereq_body = wrapped_label("");
+    prereq_body.add_css_class("wd-secondary");
+    prereq_body.add_css_class("wd-caption");
+    prereq_text.append(&prereq_title);
+    prereq_text.append(&prereq_body);
+    prereq_box.append(&prereq_text);
+    root.append(&prereq_box);
 
-    let notice_box = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    // Inline dismissible warning / error notice.
+    let notice_box = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     notice_box.add_css_class("wd-notice");
     notice_box.set_visible(false);
-    let warning_icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
-    warning_icon.set_valign(gtk::Align::Start);
-    notice_box.append(&warning_icon);
-    let notice = label("");
-    notice.set_hexpand(true);
-    notice.set_selectable(true);
-    notice_box.append(&notice);
-    let dismiss = gtk::Button::from_icon_name("window-close-symbolic");
+    let notice_icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
+    notice_icon.set_pixel_size(16);
+    notice_icon.set_valign(gtk::Align::Start);
+    notice_icon.set_margin_top(2);
+    notice_box.append(&notice_icon);
+    let notice_label = wrapped_label("");
+    notice_label.set_hexpand(true);
+    notice_label.set_selectable(true);
+    notice_label.set_valign(gtk::Align::Center);
+    notice_box.append(&notice_label);
+    let dismiss = accessible_icon_button("window-close-symbolic", "Dismiss message");
     dismiss.set_tooltip_text(Some("Dismiss message"));
     dismiss.set_valign(gtk::Align::Start);
     dismiss.add_css_class("flat");
+    dismiss.add_css_class("wd-dismiss");
     notice_box.append(&dismiss);
-    {
-        let notice_box = notice_box.clone();
-        notice
-            .connect_label_notify(move |notice| notice_box.set_visible(!notice.text().is_empty()));
-        let notice = notice.clone();
-        dismiss.connect_clicked(move |_| notice.set_text(""));
-    }
+    let notice = NoticeWidgets {
+        container: notice_box.clone(),
+        icon: notice_icon,
+        label: notice_label,
+        severity: Rc::new(Cell::new(None)),
+    };
     root.append(&notice_box);
 
-    let devices = card();
-    let device_header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    let devices_title = heading("Nearby displays");
-    devices_title.set_hexpand(true);
-    device_header.append(&devices_title);
+    // Active session / error surface (one stable area at the top).
+    let session = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    session.add_css_class("wd-surface");
+    session.add_css_class("wd-session-active");
+    session.set_visible(false);
+
+    let session_header = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    session_header.set_layout_manager(Some(ResponsiveRow::new(SESSION_ROW_MIN_LEAD)));
+
+    let session_lead = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let session_spinner = gtk::Spinner::new();
+    session_spinner.set_valign(gtk::Align::Center);
+    session_spinner.set_visible(false);
+    session_lead.append(&session_spinner);
+    let session_icon = gtk::Image::from_icon_name("video-display-symbolic");
+    session_icon.set_pixel_size(20);
+    session_icon.set_valign(gtk::Align::Center);
+    session_lead.append(&session_icon);
+    let (status, disconnect) = build_session_header_widgets();
+    status.set_hexpand(true);
+    status.set_valign(gtk::Align::Center);
+    session_lead.append(&status);
+
+    disconnect.set_valign(gtk::Align::Center);
+    session_header.append(&session_lead);
+    session_header.append(&disconnect);
+    session.append(&session_header);
+
+    let session_help = wrapped_label("");
+    session_help.set_selectable(true);
+    session.append(&session_help);
+
+    let session_recovery_hint =
+        wrapped_label("Search for devices below to try again, or reset the connection.");
+    session_recovery_hint.add_css_class("wd-secondary");
+    session_recovery_hint.add_css_class("wd-caption");
+    session_recovery_hint.set_visible(false);
+    session.append(&session_recovery_hint);
+
+    let stream_details = wrapped_label("");
+    stream_details.add_css_class("wd-numeric");
+    stream_details.add_css_class("wd-heading");
+    stream_details.set_selectable(true);
+    stream_details.set_visible(false);
+    session.append(&stream_details);
+
+    let stream_pref_note = wrapped_label("");
+    stream_pref_note.add_css_class("wd-secondary");
+    stream_pref_note.add_css_class("wd-caption");
+    stream_pref_note.set_visible(false);
+    session.append(&stream_pref_note);
+
+    root.append(&session);
+
+    // Local capture test summary (distinct from broadcasting; stays reachable when tools collapsed).
+    let capture_summary = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    capture_summary.add_css_class("wd-surface-compact");
+    capture_summary.set_visible(false);
+    let capture_header = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    capture_header.set_layout_manager(Some(ResponsiveRow::new(SETTING_ROW_MIN_LEAD)));
+    let capture_lead = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let capture_icon = gtk::Image::from_icon_name("camera-video-symbolic");
+    capture_icon.set_pixel_size(18);
+    capture_icon.set_valign(gtk::Align::Center);
+    capture_lead.append(&capture_icon);
+    let capture_title = heading("Local capture test · Not broadcasting");
+    capture_title.set_valign(gtk::Align::Center);
+    capture_lead.append(&capture_title);
+    let stop_capture = gtk::Button::with_label("Stop capture");
+    stop_capture.set_valign(gtk::Align::Center);
+    capture_header.append(&capture_lead);
+    capture_header.append(&stop_capture);
+    capture_summary.append(&capture_header);
+    let capture_status = wrapped_label("No local capture test running.");
+    capture_status.add_css_class("wd-secondary");
+    capture_status.add_css_class("wd-caption");
+    capture_summary.append(&capture_status);
+    root.append(&capture_summary);
+
+    // Primary discovery section (no nested outer card).
+    let devices_section = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let device_header = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    device_header.set_layout_manager(Some(ResponsiveRow::new(SETTING_ROW_MIN_LEAD)));
+
+    let (devices_title, list) = build_labelled_list("Nearby displays");
+    let device_header_text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let device_summary = wrapped_label(&format_device_summary(0, 0, false, dummy));
+    device_summary.add_css_class("wd-secondary");
+    device_summary.add_css_class("wd-caption");
+    device_header_text.append(&devices_title);
+    device_header_text.append(&device_summary);
+
+    let search_controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    search_controls.set_valign(gtk::Align::Center);
     let search_spinner = gtk::Spinner::new();
+    search_spinner.set_valign(gtk::Align::Center);
     search_spinner.set_visible(false);
-    device_header.append(&search_spinner);
     let scan = gtk::Button::with_label("Search for devices");
     scan.add_css_class("suggested-action");
     scan.set_tooltip_text(Some(
-        "Search for Wi-Fi Direct displays for up to two minutes.",
+        "Search for nearby Wi-Fi Direct displays for up to two minutes (Ctrl+R).",
     ));
     let stop_scan = gtk::Button::with_label("Stop search");
+    stop_scan.set_tooltip_text(Some("Stop searching for nearby displays (Escape)."));
     stop_scan.set_visible(false);
-    device_header.append(&scan);
-    device_header.append(&stop_scan);
-    devices.append(&device_header);
-    let search_help = label("Turn on Screen Share or Miracast on your TV before searching.");
-    search_help.add_css_class("dim-label");
-    devices.append(&search_help);
-    let list = gtk::ListBox::new();
+    search_controls.append(&search_spinner);
+    search_controls.append(&scan);
+    search_controls.append(&stop_scan);
+
+    device_header.append(&device_header_text);
+    device_header.append(&search_controls);
+    devices_section.append(&device_header);
+
     list.set_selection_mode(gtk::SelectionMode::None);
-    list.add_css_class("wd-devices");
-    let empty = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    list.add_css_class("wd-list");
+
+    let empty = gtk::Box::new(gtk::Orientation::Vertical, 6);
     empty.add_css_class("wd-empty");
-    let empty_icon = gtk::Image::from_icon_name("network-wireless-symbolic");
-    empty_icon.set_pixel_size(36);
-    empty_icon.add_css_class("dim-label");
+    let (init_icon, init_title, init_help) = empty_state_copy(EmptyReason::Initial, dummy);
+    let empty_icon = gtk::Image::from_icon_name(init_icon);
+    empty_icon.set_pixel_size(28);
+    empty_icon.add_css_class("wd-secondary");
     empty.append(&empty_icon);
-    let empty_title = heading("Find your display");
+    let empty_title = heading(init_title);
     empty_title.set_xalign(0.5);
     empty.append(&empty_title);
-    let empty_help = label("Search for nearby devices, then choose Share screen.");
+    let empty_help = wrapped_label(init_help);
     empty_help.set_xalign(0.5);
     empty_help.set_justify(gtk::Justification::Center);
-    empty_help.add_css_class("dim-label");
+    empty_help.add_css_class("wd-secondary");
+    empty_help.add_css_class("wd-caption");
     empty.append(&empty_help);
     list.set_placeholder(Some(&empty));
-    devices.append(&list);
-    let device_count = label("Your computer connects directly to the display.");
-    device_count.add_css_class("dim-label");
-    device_count.add_css_class("wd-caption");
-    devices.append(&device_count);
-    root.append(&devices);
+    devices_section.append(&list);
+    root.append(&devices_section);
 
-    let quality = card();
-    let resolution_box = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+    // Preferred resolution row (compact framed control, responsive on narrow screens).
+    let quality = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    quality.add_css_class("wd-surface-compact");
+    let resolution_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    resolution_row.set_layout_manager(Some(ResponsiveRow::new(SETTING_ROW_MIN_LEAD)));
+
+    let resolution_text = gtk::Box::new(gtk::Orientation::Vertical, 2);
     let resolution_label = heading("_Preferred resolution");
     resolution_label.set_use_underline(true);
-    resolution_label.set_hexpand(true);
+    let resolution_help = wrapped_label(
+        "Only video will be shared. Actual quality adapts to your screen, encoder, and TV.",
+    );
+    resolution_help.add_css_class("wd-secondary");
+    resolution_help.add_css_class("wd-caption");
+    resolution_text.append(&resolution_label);
+    resolution_text.append(&resolution_help);
+
     let resolution = gtk::DropDown::from_strings(&[]);
     resolution_label.set_mnemonic_widget(Some(&resolution));
-    resolution.set_tooltip_text(Some("Choose before connecting. This is a preferred limit; the selected screen, encoder, and TV may require a lower mode. 60 fps requires support from all three."));
+    resolution.set_valign(gtk::Align::Center);
+    resolution.set_tooltip_text(Some(
+        "Choose before connecting. The selected screen, encoder, and TV may require a lower mode. 60 fps requires support from all three.",
+    ));
     let resolution_modes = Rc::new(RefCell::new(vec![VideoMode::Hd]));
     refresh_modes(&display, &resolution, &resolution_modes);
     // GDK objects stay on the GTK thread. Pixel geometry is verified again using
@@ -302,110 +1078,106 @@ pub fn build(
             refresh_modes(&display, &dropdown, &modes);
         });
     }
-    resolution_box.append(&resolution_label);
-    resolution_box.append(&resolution);
-    quality.append(&resolution_box);
-    let resolution_help = label(
-        "720p prioritizes performance. The actual quality adapts to your screen, encoder, and TV.",
-    );
-    resolution_help.add_css_class("dim-label");
-    quality.append(&resolution_help);
-
-    let session = card();
-    session.add_css_class("wd-session");
-    session.set_visible(false);
-    let session_header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    let session_spinner = gtk::Spinner::new();
-    session_header.append(&session_spinner);
-    let session_text = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    session_text.set_hexpand(true);
-    let status = heading("");
-    let session_device = label("");
-    session_device.set_selectable(true);
-    session_device.add_css_class("dim-label");
-    session_text.append(&status);
-    session_text.append(&session_device);
-    session_header.append(&session_text);
-    let disconnect = gtk::Button::with_label("Stop sharing");
-    disconnect.set_valign(gtk::Align::Center);
-    session_header.append(&disconnect);
-    session.append(&session_header);
-    let session_help = label("");
-    session.append(&session_help);
-    let stream_details = label("");
-    stream_details.set_selectable(true);
-    stream_details.set_visible(false);
-    session.append(&stream_details);
-    root.insert_child_after(&session, Some(&notice_box));
+    resolution_row.append(&resolution_text);
+    resolution_row.append(&resolution);
+    quality.append(&resolution_row);
     root.append(&quality);
 
-    let capture_summary = card();
-    capture_summary.set_visible(false);
-    let capture_header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    let capture_title = heading("Local capture test");
-    capture_title.set_hexpand(true);
-    capture_header.append(&capture_title);
-    let stop_capture = gtk::Button::with_label("Stop capture");
-    capture_header.append(&stop_capture);
-    capture_summary.append(&capture_header);
-    let capture_status = label("No local capture test running.");
-    capture_summary.append(&capture_status);
-    root.insert_child_after(&capture_summary, Some(&session));
+    // Progressive disclosure: Tools & diagnostics (collapsed by default).
+    let tools = gtk::Box::new(gtk::Orientation::Vertical, 14);
+    tools.add_css_class("wd-tools-body");
 
-    let tools = gtk::Box::new(gtk::Orientation::Vertical, 16);
-    tools.set_margin_top(16);
-    tools.append(&heading("Local capture test"));
-    let capture_help = label("Check capture without a TV. No preview or recording is created.");
-    capture_help.add_css_class("dim-label");
-    tools.append(&capture_help);
+    let capture_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    capture_row.set_layout_manager(Some(ResponsiveRow::new(SETTING_ROW_MIN_LEAD)));
+    let capture_row_text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    capture_row_text.append(&heading("Local capture test"));
+    let capture_help =
+        wrapped_label("Check screen capture without a TV. No preview or recording is created.");
+    capture_help.add_css_class("wd-secondary");
+    capture_help.add_css_class("wd-caption");
+    capture_row_text.append(&capture_help);
     let capture = gtk::Button::with_label("Test local capture");
-    capture.set_halign(gtk::Align::Start);
-    tools.append(&capture);
+    capture.set_valign(gtk::Align::Center);
+    capture_row.append(&capture_row_text);
+    capture_row.append(&capture);
+    tools.append(&capture_row);
+
     tools.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    tools.append(&heading("Session statistics"));
-    let frames = label("Frames consumed: 0");
-    let packets = label("RTP packets sent: 0");
-    let encoding_details = label("No negotiated video stream.");
-    let video_statistics = label("");
-    for detail in [&frames, &packets, &encoding_details, &video_statistics] {
-        detail.set_selectable(true);
-        detail.add_css_class("wd-caption");
-        tools.append(detail);
-    }
+
+    let stats_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    stats_box.append(&heading("Session statistics"));
+    let stats_grid = gtk::Grid::new();
+    stats_grid.set_column_spacing(16);
+    stats_grid.set_row_spacing(4);
+
+    let add_stat_row = |row: i32, key: &str, initial: &str| -> (gtk::Label, gtk::Label) {
+        let key_label = wrapped_label(key);
+        key_label.add_css_class("wd-secondary");
+        key_label.add_css_class("wd-caption");
+        let value_label = wrapped_label(initial);
+        value_label.add_css_class("wd-caption");
+        value_label.add_css_class("wd-numeric");
+        value_label.set_selectable(true);
+        value_label.set_hexpand(true);
+        stats_grid.attach(&key_label, 0, row, 1, 1);
+        stats_grid.attach(&value_label, 1, row, 1, 1);
+        (key_label, value_label)
+    };
+    let (_, frames_value) = add_stat_row(0, "Frames consumed", "0");
+    let (_, packets_value) = add_stat_row(1, "RTP packets sent", "0");
+    let (_, encoding_value) = add_stat_row(2, "Video stream", "No negotiated video stream.");
+    let (video_stats_key, video_stats_value) = add_stat_row(3, "Encoding", "");
+    video_stats_key.set_visible(false);
+    video_stats_value.set_visible(false);
+    stats_box.append(&stats_grid);
+    tools.append(&stats_box);
+
     tools.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    let diagnostic_header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    let diagnostic_title = heading("System diagnostics");
+
+    let (diagnostic_title, text) = build_labelled_text_view("System diagnostics");
+    let diagnostic_header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     diagnostic_title.set_hexpand(true);
+    diagnostic_title.set_valign(gtk::Align::Center);
     diagnostic_header.append(&diagnostic_title);
+    let copy_diagnostics = accessible_button("Copy", "Copy system diagnostics");
+    copy_diagnostics.set_tooltip_text(Some("Copy system diagnostics to the clipboard."));
+    copy_diagnostics.set_sensitive(false);
     let diagnostic_button = gtk::Button::with_label("Refresh diagnostics");
+    diagnostic_header.append(&copy_diagnostics);
     diagnostic_header.append(&diagnostic_button);
     tools.append(&diagnostic_header);
-    let text = gtk::TextView::builder()
-        .editable(false)
-        .cursor_visible(false)
-        .monospace(true)
-        .wrap_mode(gtk::WrapMode::WordChar)
-        .top_margin(12)
-        .bottom_margin(12)
-        .left_margin(12)
-        .right_margin(12)
-        .build();
+
     text.buffer().set_text("Collecting capabilities…");
     let diagnostic_scroll = gtk::ScrolledWindow::builder()
         .child(&text)
         .hscrollbar_policy(gtk::PolicyType::Never)
-        .min_content_height(180)
+        .min_content_height(160)
         .has_frame(true)
         .build();
+    diagnostic_scroll.add_css_class("wd-diagnostics-view");
     tools.append(&diagnostic_scroll);
+
     if dummy {
+        tools.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let demo_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        demo_row.set_layout_manager(Some(ResponsiveRow::new(SETTING_ROW_MIN_LEAD)));
+        let demo_text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        demo_text.append(&heading("Demo error state"));
+        let demo_help = wrapped_label("Trigger a simulated error to inspect recovery controls.");
+        demo_help.add_css_class("wd-secondary");
+        demo_help.add_css_class("wd-caption");
+        demo_text.append(&demo_help);
         let error = gtk::Button::with_label("Simulate error");
-        error.set_halign(gtk::Align::Start);
-        tools.append(&error);
+        error.set_valign(gtk::Align::Center);
+        demo_row.append(&demo_text);
+        demo_row.append(&error);
+        tools.append(&demo_row);
+
         let commands = commands.clone();
         let notice = notice.clone();
-        error.connect_clicked(move |_| send(&commands, AppCommand::SimulateError, &notice));
+        error.connect_clicked(move |_| send_command(&commands, AppCommand::SimulateError, &notice));
     }
+
     let diagnostics = gtk::Expander::builder()
         .label("Tools & diagnostics")
         .child(&tools)
@@ -413,27 +1185,222 @@ pub fn build(
     diagnostics.add_css_class("wd-tools");
     root.append(&diagnostics);
 
-    for (button, command) in [
-        (&scan, AppCommand::RefreshDevices),
-        (&stop_scan, AppCommand::StopDiscovery),
-        (&disconnect, AppCommand::Disconnect),
-        (&capture, AppCommand::StartCapture(CaptureRequest)),
-        (&stop_capture, AppCommand::StopCapture),
-    ] {
+    // Copy diagnostics button handler with brief confirmation.
+    {
+        let text = text.clone();
+        let display = display.clone();
+        let copy_button = copy_diagnostics.clone();
+        let copy_generation = Rc::new(Cell::new(0u64));
+        copy_diagnostics.connect_clicked(move |_| {
+            let buffer = text.buffer();
+            let content = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+            display.clipboard().set_text(content.as_str());
+            let next = copy_generation.get().wrapping_add(1);
+            copy_generation.set(next);
+            copy_button.set_label("Copied");
+            let copy_button = copy_button.clone();
+            let copy_generation = copy_generation.clone();
+            glib::timeout_add_local_once(Duration::from_millis(1800), move || {
+                if copy_generation.get() == next {
+                    copy_button.set_label("Copy");
+                }
+            });
+        });
+    }
+
+    let initial_session =
+        DesktopEnvironment::detect(Some(display_session_hint(&display))).session_type;
+    let ui_state = Rc::new(RefCell::new(UiState {
+        x11_confirmation: initial_x11_confirmation(initial_session, dummy),
+        ..UiState::default()
+    }));
+    let rows: Rc<RefCell<HashMap<DeviceId, DeviceRow>>> = Rc::new(RefCell::new(HashMap::new()));
+    let active_confirm: Rc<RefCell<Option<ActiveConfirmDialog>>> = Rc::new(RefCell::new(None));
+
+    let restore_focus: Rc<dyn Fn()> = {
+        let window = window.clone();
+        let session = session.clone();
+        let disconnect = disconnect.clone();
+        let capture_summary = capture_summary.clone();
+        let stop_capture = stop_capture.clone();
+        let stop_scan = stop_scan.clone();
+        let scan = scan.clone();
+        let diagnostics = diagnostics.clone();
+        let capture = capture.clone();
+        Rc::new(move || {
+            if !focus_needs_restore(&window) {
+                return;
+            }
+            if session.is_visible() && disconnect.is_mapped() && disconnect.is_sensitive() {
+                disconnect.grab_focus();
+            } else if capture_summary.is_visible()
+                && stop_capture.is_mapped()
+                && stop_capture.is_sensitive()
+            {
+                stop_capture.grab_focus();
+            } else if stop_scan.is_mapped() && stop_scan.is_sensitive() {
+                stop_scan.grab_focus();
+            } else if scan.is_mapped() && scan.is_sensitive() {
+                scan.grab_focus();
+            } else if diagnostics.is_expanded() && capture.is_mapped() && capture.is_sensitive() {
+                capture.grab_focus();
+            }
+        })
+    };
+
+    {
+        let notice = notice.clone();
+        let restore_focus = restore_focus.clone();
+        dismiss.connect_clicked(move |_| {
+            notice.clear();
+            restore_focus();
+        });
+    }
+
+    // Search / Stop search / Disconnect / Capture button handlers.
+    {
         let commands = commands.clone();
         let notice = notice.clone();
-        button.connect_clicked(move |_| {
-            notice.set_text("");
-            send(&commands, command.clone(), &notice);
+        let ui_state = ui_state.clone();
+        scan.connect_clicked(move |_| {
+            notice.clear();
+            {
+                let mut state = ui_state.borrow_mut();
+                state.user_stopped_search = false;
+                state.found_during_search = false;
+                state.empty_reason = Some(EmptyReason::Searching);
+            }
+            send_command(&commands, AppCommand::RefreshDevices, &notice);
+        });
+    }
+    {
+        let commands = commands.clone();
+        let notice = notice.clone();
+        let ui_state = ui_state.clone();
+        stop_scan.connect_clicked(move |_| {
+            notice.clear();
+            ui_state.borrow_mut().user_stopped_search = true;
+            send_command(&commands, AppCommand::StopDiscovery, &notice);
+        });
+    }
+    {
+        let commands = commands.clone();
+        let notice = notice.clone();
+        disconnect.connect_clicked(move |_| {
+            notice.clear();
+            send_command(&commands, AppCommand::Disconnect, &notice);
+        });
+    }
+    {
+        let commands = commands.clone();
+        let notice = notice.clone();
+        let ui_state = ui_state.clone();
+        let active_confirm = active_confirm.clone();
+        let restore_focus = restore_focus.clone();
+        let window = window.clone();
+        let capture_button = capture.clone();
+        capture.connect_clicked(move |_| {
+            notice.clear();
+            let confirmation = ui_state.borrow().x11_confirmation;
+            match confirmation {
+                X11Confirmation::Fallback | X11Confirmation::Unconfirmed => {
+                    let commands = commands.clone();
+                    let notice = notice.clone();
+                    let body = if confirmation == X11Confirmation::Fallback {
+                        "ScreenCast Portal is unavailable on X11. This local test will capture your entire desktop across all monitors. No preview or recording is created.".to_owned()
+                    } else {
+                        "System diagnostics are still checking for ScreenCast Portal on X11. If the portal is unavailable, this local test will capture your entire desktop across all monitors. No preview or recording is created.".to_owned()
+                    };
+                    confirm_x11_full_desktop(
+                        &window,
+                        &active_confirm,
+                        restore_focus.clone(),
+                        ConfirmDialogSpec {
+                            title: "Capture entire X11 desktop?",
+                            body,
+                            confirm_label: "Start capture",
+                            target: ConfirmTarget::LocalCapture,
+                            return_focus: capture_button.clone().upcast(),
+                        },
+                        move || {
+                            send_command(
+                                &commands,
+                                AppCommand::StartCapture(CaptureRequest),
+                                &notice,
+                            );
+                        },
+                    );
+                }
+                X11Confirmation::None => {
+                    send_command(&commands, AppCommand::StartCapture(CaptureRequest), &notice);
+                }
+            }
+        });
+    }
+    {
+        let commands = commands.clone();
+        let notice = notice.clone();
+        stop_capture.connect_clicked(move |_| {
+            notice.clear();
+            send_command(&commands, AppCommand::StopCapture, &notice);
         });
     }
     {
         let commands = commands.clone();
         let notice = notice.clone();
         diagnostic_button.connect_clicked(move |_| {
-            send(&commands, AppCommand::RunDiagnostics, &notice);
+            send_command(&commands, AppCommand::RunDiagnostics, &notice);
         });
     }
+
+    // Window-level keyboard shortcuts (Ctrl+R/F5 to search, Escape to stop search or dismiss notice, Ctrl+W/Ctrl+Q to close).
+    let shortcuts = gtk::ShortcutController::new();
+    shortcuts.set_scope(gtk::ShortcutScope::Local);
+    {
+        let scan = scan.clone();
+        shortcuts.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string("<Control>r|F5"),
+            Some(gtk::CallbackAction::new(move |_, _| {
+                if scan.is_mapped() && scan.is_sensitive() {
+                    scan.emit_clicked();
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            })),
+        ));
+    }
+    {
+        let stop_scan = stop_scan.clone();
+        let notice = notice.clone();
+        let restore_focus = restore_focus.clone();
+        shortcuts.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string("Escape"),
+            Some(gtk::CallbackAction::new(move |_, _| {
+                if stop_scan.is_mapped() && stop_scan.is_sensitive() {
+                    stop_scan.emit_clicked();
+                    glib::Propagation::Stop
+                } else if notice.is_visible() {
+                    notice.clear();
+                    restore_focus();
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            })),
+        ));
+    }
+    {
+        let window_ref = window.clone();
+        shortcuts.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string("<Control>w|<Control>q"),
+            Some(gtk::CallbackAction::new(move |_, _| {
+                window_ref.close();
+                glib::Propagation::Stop
+            })),
+        ));
+    }
+    window.add_controller(shortcuts);
 
     let closing = Rc::new(Cell::new(false));
     {
@@ -454,190 +1421,725 @@ pub fn build(
             glib::Propagation::Stop
         });
     }
-    let rows: Rc<RefCell<HashMap<DeviceId, DeviceRow>>> = Rc::new(RefCell::new(HashMap::new()));
+
+    // Unified UI projection from UiState + rows so every state derives consistently.
+    let sync = {
+        let ui_state = ui_state.clone();
+        let rows = rows.clone();
+        let active_confirm = active_confirm.clone();
+        let devices_section = devices_section.clone();
+        let quality = quality.clone();
+        let session = session.clone();
+        let session_spinner = session_spinner.clone();
+        let session_icon = session_icon.clone();
+        let status = status.clone();
+        let session_help = session_help.clone();
+        let session_recovery_hint = session_recovery_hint.clone();
+        let stream_details = stream_details.clone();
+        let stream_pref_note = stream_pref_note.clone();
+        let disconnect = disconnect.clone();
+        let resolution = resolution.clone();
+        let scan = scan.clone();
+        let stop_scan = stop_scan.clone();
+        let search_spinner = search_spinner.clone();
+        let device_summary = device_summary.clone();
+        let empty_icon = empty_icon.clone();
+        let empty_title = empty_title.clone();
+        let empty_help = empty_help.clone();
+        let capture = capture.clone();
+        let capture_summary = capture_summary.clone();
+        let capture_status = capture_status.clone();
+        let restore_focus = restore_focus.clone();
+        move || {
+            let state = ui_state.borrow();
+            let app = &state.app;
+            let connect_allowed =
+                matches!(app.session, SessionState::Idle | SessionState::Discovering);
+            let can_change_preference =
+                connect_allowed || matches!(app.session, SessionState::Error(_));
+            let live_session = !dummy
+                && matches!(
+                    app.session,
+                    SessionState::DeviceSelected(_)
+                        | SessionState::Connecting(_)
+                        | SessionState::Negotiating(_)
+                        | SessionState::Streaming { .. }
+                        | SessionState::Paused(_)
+                        | SessionState::Disconnecting
+                );
+            let session_active = !matches!(
+                app.session,
+                SessionState::Idle | SessionState::Discovering | SessionState::Error(_)
+            );
+            let session_visible =
+                !matches!(app.session, SessionState::Idle | SessionState::Discovering);
+
+            devices_section.set_visible(!session_active);
+            quality.set_visible(!session_active);
+            session.set_visible(session_visible);
+
+            let is_error = matches!(app.session, SessionState::Error(_));
+            if is_error {
+                session.remove_css_class("wd-session-active");
+                session.add_css_class("wd-session-error");
+            } else {
+                session.remove_css_class("wd-session-error");
+                session.add_css_class("wd-session-active");
+            }
+
+            let device_id = match &app.session {
+                SessionState::DeviceSelected(id)
+                | SessionState::Connecting(id)
+                | SessionState::Negotiating(id)
+                | SessionState::Paused(id)
+                | SessionState::Streaming { device: id, .. } => Some(id),
+                _ => None,
+            };
+            let device_name = device_id
+                .and_then(|id| state.device_names.get(id))
+                .map(String::as_str)
+                .unwrap_or("Wireless display");
+
+            status.set_text(&session_headline(&app.session, device_name));
+            session_help.set_text(&session_description(&app.session, dummy));
+            session_recovery_hint.set_visible(is_error);
+
+            let pending = matches!(
+                app.session,
+                SessionState::DeviceSelected(_)
+                    | SessionState::Connecting(_)
+                    | SessionState::Negotiating(_)
+                    | SessionState::Disconnecting
+            );
+            session_spinner.set_spinning(pending);
+            session_spinner.set_visible(pending);
+            session_icon.set_visible(!pending && session_visible);
+            session_icon.set_icon_name(Some(match &app.session {
+                SessionState::Error(_) => "dialog-error-symbolic",
+                SessionState::Paused(_) => "media-playback-pause-symbolic",
+                _ => "video-display-symbolic",
+            }));
+
+            disconnect.set_sensitive(!matches!(app.session, SessionState::Disconnecting));
+            let action_label = match &app.session {
+                SessionState::DeviceSelected(_)
+                | SessionState::Connecting(_)
+                | SessionState::Negotiating(_) => "Cancel connection",
+                SessionState::Streaming {
+                    simulated: true, ..
+                } => "Disconnect",
+                SessionState::Error(_) => "Reset connection",
+                SessionState::Disconnecting => "Stopping…",
+                _ => "Stop sharing",
+            };
+            disconnect.set_label(action_label);
+
+            if matches!(
+                app.session,
+                SessionState::Streaming {
+                    simulated: false,
+                    ..
+                } | SessionState::Paused(_)
+            ) {
+                disconnect.add_css_class("destructive-action");
+            } else {
+                disconnect.remove_css_class("destructive-action");
+            }
+
+            let show_stream = matches!(
+                app.session,
+                SessionState::Streaming { .. } | SessionState::Paused(_)
+            );
+            if show_stream && let Some(info) = state.negotiated.as_ref() {
+                let paused = matches!(app.session, SessionState::Paused(_));
+                stream_details.set_text(&format_stream_summary(info, paused));
+                stream_details.set_visible(true);
+                if let Some(diff) =
+                    format_preference_difference(state.requested_mode, info.video.mode)
+                {
+                    stream_pref_note.set_text(&diff);
+                    stream_pref_note.set_visible(true);
+                } else {
+                    stream_pref_note.set_visible(false);
+                }
+            } else {
+                stream_details.set_visible(false);
+                stream_pref_note.set_visible(false);
+            }
+
+            resolution.set_sensitive(can_change_preference);
+
+            let row_map = rows.borrow();
+            let total_rows = row_map.len();
+            let available_rows = row_map.values().filter(|row| row.eligible).count();
+
+            scan.set_sensitive(can_change_preference);
+            scan.set_visible(!app.discovering);
+            // Keep at most one emphasized affirmative action visible at any time.
+            if total_rows == 0 && !app.discovering && !is_error {
+                scan.add_css_class("suggested-action");
+            } else {
+                scan.remove_css_class("suggested-action");
+            }
+            stop_scan.set_visible(app.discovering);
+            search_spinner.set_spinning(app.discovering);
+            search_spinner.set_visible(app.discovering);
+
+            device_summary.set_text(&format_device_summary(
+                total_rows,
+                available_rows,
+                app.discovering,
+                dummy,
+            ));
+
+            let (icon_name, title_text, help_text) =
+                empty_state_copy(state.current_empty_reason(), dummy);
+            empty_icon.set_icon_name(Some(icon_name));
+            empty_title.set_text(title_text);
+            empty_help.set_text(help_text);
+
+            capture.set_sensitive(app.capture == CaptureState::Stopped && !live_session);
+            capture_summary.set_visible(app.capture != CaptureState::Stopped && !live_session);
+            capture_status.set_text(capture_status_text(
+                &app.capture,
+                state.capture_backend,
+                live_session,
+                dummy,
+            ));
+
+            for row in row_map.values() {
+                row.connect.set_sensitive(connect_allowed && row.eligible);
+            }
+            let stale_confirm = active_confirm.borrow().as_ref().and_then(|entry| {
+                let stale = match &entry.target {
+                    ConfirmTarget::Device(id) => {
+                        !connect_allowed || !row_map.get(id).is_some_and(|row| row.eligible)
+                    }
+                    ConfirmTarget::LocalCapture => {
+                        app.capture != CaptureState::Stopped || live_session
+                    }
+                };
+                stale.then(|| entry.dialog.clone())
+            });
+            drop(row_map);
+            drop(state);
+            if let Some(dialog) = stale_confirm {
+                let matches = active_confirm
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|entry| entry.dialog == dialog);
+                if matches {
+                    active_confirm.borrow_mut().take();
+                }
+                dialog.close();
+            }
+            restore_focus();
+        }
+    };
+
     let application = application.clone();
+    let window_for_events = window.clone();
     glib::MainContext::default().spawn_local(async move {
-        let mut connect_allowed = true;
-        let mut live_session = false;
-        // Discovery removes rows before publishing the connection state. Retain
-        // names for the session summary until the next search, never display IDs.
-        let mut device_names = HashMap::new();
         while let Ok(event) = events.recv().await {
             match event {
-                AppEvent::StateChanged(state) => {
-                    connect_allowed = matches!(state.session, SessionState::Idle | SessionState::Discovering);
-                    live_session = !dummy && matches!(state.session, SessionState::DeviceSelected(_) | SessionState::Connecting(_) | SessionState::Negotiating(_) | SessionState::Streaming { .. } | SessionState::Paused(_));
-                    let session_active = !matches!(state.session, SessionState::Idle | SessionState::Discovering | SessionState::Error(_));
-                    devices.set_visible(!session_active);
-                    quality.set_visible(!session_active);
-                    session.set_visible(!matches!(state.session, SessionState::Idle | SessionState::Discovering));
-                    let (status_text, help_text) = match &state.session {
-                        SessionState::Idle | SessionState::Discovering => ("", ""),
-                        SessionState::DeviceSelected(_) | SessionState::Connecting(_) => ("Preparing screen sharing…", "Select a screen when the system asks. You can cancel at any time."),
-                        SessionState::Negotiating(_) => ("Connecting to your display…", "Waiting for the TV to accept the video settings."),
-                        SessionState::Streaming { simulated: true, .. } => ("Simulated connection active", "This connection is simulated. No video is sent to a TV."),
-                        SessionState::Streaming { .. } => ("Sharing your screen", "Your selected screen is visible on the TV. Audio is not shared."),
-                        SessionState::Paused(_) => ("Sharing paused by the TV", "The TV paused playback. Stop sharing to end the connection."),
-                        SessionState::Disconnecting => ("Stopping screen sharing…", "Closing capture and releasing the Wi-Fi Direct connection."),
-                        SessionState::Error(error) => {
-                            notice.set_text(error);
-                            ("Sharing stopped", "Search again to retry, or reset the connection.")
-                        },
-                    };
-                    status.set_text(status_text);
-                    session_help.set_text(help_text);
-                    let device = match &state.session {
-                        SessionState::DeviceSelected(id) | SessionState::Connecting(id) | SessionState::Negotiating(id) | SessionState::Paused(id) | SessionState::Streaming { device: id, .. } => Some(id),
-                        _ => None,
-                    };
-                    session_device.set_text(device.and_then(|id| device_names.get(id)).map(String::as_str).unwrap_or("Wireless display"));
-                    session_device.set_visible(device.is_some());
-                    let pending = matches!(state.session, SessionState::DeviceSelected(_) | SessionState::Connecting(_) | SessionState::Negotiating(_) | SessionState::Disconnecting);
-                    session_spinner.set_spinning(pending);
-                    session_spinner.set_visible(pending);
-                    disconnect.set_sensitive(!matches!(state.session, SessionState::Disconnecting));
-                    disconnect.set_label(match &state.session {
-                        SessionState::DeviceSelected(_) | SessionState::Connecting(_) | SessionState::Negotiating(_) => "Cancel connection",
-                        SessionState::Streaming { simulated: true, .. } => "Disconnect",
-                        SessionState::Error(_) => "Reset connection",
-                        SessionState::Disconnecting => "Stopping…",
-                        _ => "Stop sharing",
-                    });
-                    if matches!(state.session, SessionState::Streaming { simulated: false, .. } | SessionState::Paused(_)) {
-                        disconnect.add_css_class("destructive-action");
-                    } else {
-                        disconnect.remove_css_class("destructive-action");
-                    }
-                    if !matches!(state.session, SessionState::Streaming { .. } | SessionState::Paused(_)) {
-                        stream_details.set_visible(false);
-                    }
-                    resolution.set_sensitive(connect_allowed);
-                    scan.set_sensitive(connect_allowed || matches!(state.session, SessionState::Error(_)));
-                    scan.set_visible(!state.discovering);
-                    stop_scan.set_visible(state.discovering);
-                    search_spinner.set_spinning(state.discovering);
-                    search_spinner.set_visible(state.discovering);
-                    empty_title.set_text(if state.discovering { "Looking for displays…" } else { "Find your display" });
-                    empty_help.set_text(if state.discovering { "Keep your TV in Screen Share or Miracast mode.\nYou can connect as soon as it appears." } else { "Search for nearby devices, then choose Share screen." });
-                    if rows.borrow().is_empty() {
-                        device_count.set_text(if state.discovering { "Searching nearby for up to two minutes…" } else { "Your computer connects directly to the display." });
-                    }
-                    capture.set_sensitive(state.capture == CaptureState::Stopped && !live_session);
-                    capture_summary.set_visible(state.capture != CaptureState::Stopped && !live_session);
-                    if live_session {
-                        capture_status.set_text("Screen capture is in use by the sharing session.");
-                    } else {
-                        match state.capture {
-                            CaptureState::Stopped => capture_status.set_text("No local capture test running."),
-                            CaptureState::Selecting | CaptureState::Ready => capture_status.set_text(if dummy { "Preparing test video…" } else { "Select a screen in the system dialog…" }),
-                            CaptureState::Running => {},
+                AppEvent::StateChanged(next_state) => {
+                    {
+                        let mut state = ui_state.borrow_mut();
+                        let was_active_or_error = !matches!(
+                            state.app.session,
+                            SessionState::Idle | SessionState::Discovering
+                        );
+                        if matches!(next_state.session, SessionState::Idle)
+                            && was_active_or_error
+                            && !next_state.discovering
+                        {
+                            state.empty_reason = Some(EmptyReason::Initial);
+                            state.negotiated = None;
+                            state.requested_mode = None;
                         }
+                        if let SessionState::Error(ref message) = next_state.session {
+                            state.negotiated = None;
+                            notice.clear_for_session_error(message);
+                        }
+                        if next_state.capture == CaptureState::Stopped {
+                            state.capture_backend = None;
+                        }
+                        state.app = next_state;
                     }
-                    for row in rows.borrow().values() { row.connect.set_sensitive(connect_allowed && row.eligible); }
-                },
+                    sync();
+                }
                 AppEvent::DiscoveryStarted => {
-                    device_names.clear();
-                },
+                    {
+                        let mut state = ui_state.borrow_mut();
+                        state.device_names.clear();
+                        state.found_during_search = false;
+                        state.user_stopped_search = false;
+                        state.empty_reason = Some(EmptyReason::Searching);
+                    }
+                    sync();
+                }
                 AppEvent::DiscoveryStopped => {
-                    empty_title.set_text("Search finished");
-                    empty_help.set_text("No displays are listed. Turn on Screen Share on your TV, then search again.");
-                },
+                    {
+                        let mut state = ui_state.borrow_mut();
+                        state.empty_reason = Some(if state.user_stopped_search {
+                            EmptyReason::UserStopped
+                        } else if !state.found_during_search {
+                            EmptyReason::CompletedEmpty
+                        } else {
+                            EmptyReason::Initial
+                        });
+                        state.user_stopped_search = false;
+                    }
+                    sync();
+                }
                 AppEvent::DeviceAdded(device) | AppEvent::DeviceUpdated(device) => {
-                    let eligible = device.peer_type == PeerType::WirelessDisplayReceiver && device.wfd.as_ref().is_some_and(|wfd| wfd.session_available);
-                    let (kind_text, icon_name) = device_description(device.peer_type, eligible);
-                    device_names.insert(device.id.clone(), device.name.clone());
-                    if let Some(row) = rows.borrow_mut().get_mut(&device.id) {
-                        row.name.set_text(&device.name);
-                        row.name.set_tooltip_text(Some(&device.name));
-                        row.kind.set_text(kind_text);
-                        row.icon.set_icon_name(Some(icon_name));
-                        row.eligible = eligible;
-                        row.connect.set_sensitive(eligible && connect_allowed);
+                    let eligible = device.peer_type == PeerType::WirelessDisplayReceiver
+                        && device.wfd.as_ref().is_some_and(|wfd| wfd.session_available);
+                    let (kind_text, icon_name, muted_icon) =
+                        device_description(device.peer_type, eligible);
+                    let tooltip =
+                        device_action_tooltip(&device.name, device.peer_type, eligible, dummy);
+                    {
+                        let mut state = ui_state.borrow_mut();
+                        state
+                            .device_names
+                            .insert(device.id.clone(), device.name.clone());
+                        state.found_during_search = true;
+                        state.empty_reason = None;
+                    }
+                    let existing = rows.borrow().contains_key(&device.id);
+                    if existing {
+                        if let Some(row) = rows.borrow_mut().get_mut(&device.id) {
+                            row.name.set_text(&device.name);
+                            row.name.set_tooltip_text(Some(&device.name));
+                            row.kind.set_text(kind_text);
+                            row.icon.set_icon_name(Some(icon_name));
+                            if muted_icon {
+                                row.icon.add_css_class("wd-secondary");
+                            } else {
+                                row.icon.remove_css_class("wd-secondary");
+                            }
+                            row.eligible = eligible;
+                            row.connect.set_tooltip_text(Some(&tooltip));
+                        }
+                        sync();
                         continue;
                     }
-                    let content = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+
+                    let (name, kind, connect) = build_device_row_widgets();
+                    let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                    content.set_layout_manager(Some(ResponsiveRow::new(DEVICE_ROW_MIN_LEAD)));
                     content.add_css_class("wd-device");
+
+                    let lead = gtk::Box::new(gtk::Orientation::Horizontal, 12);
                     let icon = gtk::Image::from_icon_name(icon_name);
-                    icon.set_pixel_size(28);
-                    content.append(&icon);
-                    let description = gtk::Box::new(gtk::Orientation::Vertical, 4);
+                    icon.set_pixel_size(22);
+                    icon.set_valign(gtk::Align::Center);
+                    if muted_icon {
+                        icon.add_css_class("wd-secondary");
+                    }
+                    lead.append(&icon);
+
+                    let description = gtk::Box::new(gtk::Orientation::Vertical, 2);
                     description.set_hexpand(true);
-                    let name = heading(&device.name);
-                    name.set_wrap(false);
-                    name.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                    name.set_max_width_chars(32);
+                    description.set_valign(gtk::Align::Center);
+                    name.set_text(&device.name);
+                    name.add_css_class("wd-row-title");
                     name.set_tooltip_text(Some(&device.name));
                     description.append(&name);
-                    let kind = label(kind_text);
-                    kind.add_css_class("dim-label");
+                    kind.set_text(kind_text);
+                    kind.add_css_class("wd-secondary");
                     kind.add_css_class("wd-caption");
                     description.append(&kind);
-                    content.append(&description);
-                    let connect = gtk::Button::with_label(if dummy { "Simulate connection" } else { "Share screen" });
+                    lead.append(&description);
+                    content.append(&lead);
+
+                    connect.set_label(if dummy {
+                        "Simulate connection"
+                    } else {
+                        "Share screen"
+                    });
                     connect.set_valign(gtk::Align::Center);
-                    connect.add_css_class("suggested-action");
-                    connect.set_tooltip_text(Some("Choose a screen, then connect to this receiver using Wi-Fi Direct and Miracast."));
-                    connect.set_sensitive(eligible && connect_allowed);
+                    connect.set_tooltip_text(Some(&tooltip));
+
                     let id = device.id.clone();
                     let commands = commands.clone();
                     let notice = notice.clone();
                     let resolution = resolution.clone();
                     let resolution_modes = resolution_modes.clone();
+                    let ui_state_click = ui_state.clone();
+                    let active_confirm_click = active_confirm.clone();
+                    let restore_focus_click = restore_focus.clone();
+                    let window_click = window_for_events.clone();
+                    let connect_ref = connect.clone();
                     connect.connect_clicked(move |_| {
-                        let mode = resolution_modes.borrow().get(resolution.selected() as usize).copied().unwrap_or_default();
-                        tracing::info!(target: "viewhop::ui", requested_mode = ?mode, selected_index = resolution.selected(), "Starting sharing with the selected video preference");
-                        notice.set_text("");
-                        send(&commands, AppCommand::Connect(id.clone(), mode), &notice);
+                        let mode = resolution_modes
+                            .borrow()
+                            .get(resolution.selected() as usize)
+                            .copied()
+                            .unwrap_or_default();
+                        let confirmation = ui_state_click.borrow().x11_confirmation;
+                        let target_name = ui_state_click
+                            .borrow()
+                            .device_names
+                            .get(&id)
+                            .cloned()
+                            .unwrap_or_else(|| "this display".to_owned());
+                        notice.clear();
+                        match confirmation {
+                            X11Confirmation::Fallback | X11Confirmation::Unconfirmed => {
+                                let commands = commands.clone();
+                                let notice = notice.clone();
+                                let ui_state_confirm = ui_state_click.clone();
+                                let id = id.clone();
+                                let body = if confirmation == X11Confirmation::Fallback {
+                                    format!(
+                                        "ScreenCast Portal is unavailable on X11. Sharing with {target_name} will capture your entire desktop across all monitors. Only video will be shared."
+                                    )
+                                } else {
+                                    format!(
+                                        "System diagnostics are still checking for ScreenCast Portal on X11. If the portal is unavailable, sharing with {target_name} will capture your entire desktop across all monitors. Only video will be shared."
+                                    )
+                                };
+                                confirm_x11_full_desktop(
+                                    &window_click,
+                                    &active_confirm_click,
+                                    restore_focus_click.clone(),
+                                    ConfirmDialogSpec {
+                                        title: "Share entire X11 desktop?",
+                                        body,
+                                        confirm_label: "Share entire desktop",
+                                        target: ConfirmTarget::Device(id.clone()),
+                                        return_focus: connect_ref.clone().upcast(),
+                                    },
+                                    move || {
+                                        ui_state_confirm.borrow_mut().requested_mode = Some(mode);
+                                        tracing::info!(
+                                            target: "viewhop::ui",
+                                            requested_mode = ?mode,
+                                            "Starting X11 full-desktop sharing after user confirmation"
+                                        );
+                                        send_command(
+                                            &commands,
+                                            AppCommand::Connect(id.clone(), mode),
+                                            &notice,
+                                        );
+                                    },
+                                );
+                            }
+                            X11Confirmation::None => {
+                                ui_state_click.borrow_mut().requested_mode = Some(mode);
+                                tracing::info!(
+                                    target: "viewhop::ui",
+                                    requested_mode = ?mode,
+                                    selected_index = resolution.selected(),
+                                    "Starting sharing with the selected video preference"
+                                );
+                                send_command(
+                                    &commands,
+                                    AppCommand::Connect(id.clone(), mode),
+                                    &notice,
+                                );
+                            }
+                        }
                     });
                     content.append(&connect);
-                    let row = gtk::ListBoxRow::builder().child(&content).activatable(false).build();
+
+                    let row = gtk::ListBoxRow::builder()
+                        .child(&content)
+                        .activatable(false)
+                        .build();
                     list.append(&row);
-                    rows.borrow_mut().insert(device.id, DeviceRow { row, icon, name, kind, connect, eligible });
-                    device_count.set_text(&format!("Nearby devices: {} · Available Miracast displays can connect.", rows.borrow().len()));
-                },
+                    rows.borrow_mut().insert(
+                        device.id,
+                        DeviceRow {
+                            row,
+                            icon,
+                            name,
+                            kind,
+                            connect,
+                            eligible,
+                        },
+                    );
+                    sync();
+                }
                 AppEvent::DeviceRemoved(id) => {
-                    if let Some(row) = rows.borrow_mut().remove(&id) { list.remove(&row.row); }
-                    device_count.set_text(&format!("Nearby devices: {} · Available Miracast displays can connect.", rows.borrow().len()));
-                },
-                AppEvent::CaptureStarted(info) => {
-                    if !live_session {
-                        capture_status.set_text(match info.backend {
-                            viewhop_core::CaptureKind::Portal => "Local test active · Screen selected through the system portal.",
-                            viewhop_core::CaptureKind::X11 => "Local test active · Capturing the entire X11 desktop.",
-                            viewhop_core::CaptureKind::Dummy => "Local test active · Using simulated video.",
-                        });
+                    if let Some(row) = rows.borrow_mut().remove(&id) {
+                        list.remove(&row.row);
                     }
-                },
+                    sync();
+                }
+                AppEvent::CaptureStarted(info) => {
+                    ui_state.borrow_mut().capture_backend = Some(info.backend);
+                    sync();
+                }
                 AppEvent::CaptureSourceSelected(_) => {
-                    frames.set_text("Frames consumed: 0");
-                    packets.set_text("RTP packets sent: 0");
-                    stream_details.set_text("");
-                    stream_details.set_visible(false);
-                    encoding_details.set_text("No negotiated video stream.");
-                    video_statistics.set_text("");
-                },
+                    frames_value.set_text("0");
+                    packets_value.set_text("0");
+                    encoding_value.set_text("No negotiated video stream.");
+                    video_stats_key.set_visible(false);
+                    video_stats_value.set_visible(false);
+                    video_stats_value.set_text("");
+                    ui_state.borrow_mut().negotiated = None;
+                    sync();
+                }
                 AppEvent::StreamNegotiated(info) => {
-                    stream_details.set_text(&format!("{} × {} · {} fps · {:.1} Mbit/s target", info.video.mode.size().0, info.video.mode.size().1, info.video.mode.fps(), f64::from(info.bitrate_kbps)/1000.0));
-                    stream_details.set_visible(true);
-                    encoding_details.set_text(&format!("H.264 {:?} · Encoder: {}", info.video.profile, info.encoder));
-                },
+                    encoding_value.set_text(&format!(
+                        "H.264 {:?} · Encoder: {}",
+                        info.video.profile, info.encoder
+                    ));
+                    ui_state.borrow_mut().negotiated = Some(info);
+                    sync();
+                }
                 AppEvent::CaptureStopped => {
-                    if !live_session { capture_status.set_text("No local capture test running."); }
-                    stream_details.set_visible(false);
-                    video_statistics.set_text("");
-                },
-                AppEvent::Media(MediaEvent::Frames(count)) => frames.set_text(&format!("Frames consumed: {count}")),
-                AppEvent::Media(MediaEvent::VideoStatistics(statistics)) if live_session => video_statistics.set_text(&format!("Encoding: {:.1} fps · Local frames dropped: {}", statistics.encoded_fps, statistics.dropped_frames)),
-                AppEvent::Media(MediaEvent::Packets(count)) => packets.set_text(&format!("RTP packets sent: {count}")),
-                AppEvent::Media(MediaEvent::Warning(message) | MediaEvent::Error(message)) | AppEvent::Warning(message) | AppEvent::Error(message) => notice.set_text(&message),
-                AppEvent::DiagnosticResult(caps) => text.buffer().set_text(&caps.to_string()),
-                AppEvent::ShutdownComplete => { tracing::info!(target: "viewhop::ui", "Cooperative shutdown complete"); application.quit(); return; },
+                    {
+                        let mut state = ui_state.borrow_mut();
+                        state.capture_backend = None;
+                        state.negotiated = None;
+                    }
+                    video_stats_key.set_visible(false);
+                    video_stats_value.set_visible(false);
+                    video_stats_value.set_text("");
+                    sync();
+                }
+                AppEvent::Media(MediaEvent::Frames(count)) => {
+                    frames_value.set_text(&count.to_string());
+                }
+                AppEvent::Media(MediaEvent::VideoStatistics(statistics)) => {
+                    let live_session = !dummy
+                        && matches!(
+                            ui_state.borrow().app.session,
+                            SessionState::DeviceSelected(_)
+                                | SessionState::Connecting(_)
+                                | SessionState::Negotiating(_)
+                                | SessionState::Streaming { .. }
+                                | SessionState::Paused(_)
+                        );
+                    if live_session {
+                        video_stats_value.set_text(&format!(
+                            "{:.1} fps · {} local frames dropped",
+                            statistics.encoded_fps, statistics.dropped_frames
+                        ));
+                        video_stats_key.set_visible(true);
+                        video_stats_value.set_visible(true);
+                    }
+                }
+                AppEvent::Media(MediaEvent::Packets(count)) => {
+                    packets_value.set_text(&count.to_string());
+                }
+                AppEvent::Media(MediaEvent::Warning(message)) | AppEvent::Warning(message) => {
+                    notice.show(NoticeSeverity::Warning, &message);
+                }
+                AppEvent::Media(MediaEvent::Error(message)) | AppEvent::Error(message) => {
+                    let shown_in_session = matches!(
+                        &ui_state.borrow().app.session,
+                        SessionState::Error(current) if current == &message
+                    );
+                    if !shown_in_session {
+                        notice.show(NoticeSeverity::Error, &message);
+                    }
+                }
+                AppEvent::DiagnosticResult(caps) => {
+                    text.buffer().set_text(&caps.to_string());
+                    copy_diagnostics.set_sensitive(true);
+                    ui_state.borrow_mut().x11_confirmation =
+                        confirmation_from_capabilities(&caps, dummy);
+                    if let Some(platform) = platform_notice(&caps, dummy) {
+                        prereq_box.remove_css_class("wd-notice-info");
+                        prereq_box.remove_css_class("wd-notice-warning");
+                        prereq_box.remove_css_class("wd-notice-error");
+                        let (class, icon_name) = match platform.severity {
+                            NoticeSeverity::Info => {
+                                ("wd-notice-info", "dialog-information-symbolic")
+                            }
+                            NoticeSeverity::Warning => {
+                                ("wd-notice-warning", "dialog-warning-symbolic")
+                            }
+                            NoticeSeverity::Error => {
+                                ("wd-notice-error", "dialog-error-symbolic")
+                            }
+                        };
+                        prereq_box.add_css_class(class);
+                        prereq_icon.set_icon_name(Some(icon_name));
+                        prereq_title.set_text(platform.title);
+                        prereq_body.set_text(platform.body);
+                        prereq_box.set_visible(true);
+                    } else {
+                        prereq_box.set_visible(false);
+                    }
+                }
+                AppEvent::ShutdownComplete => {
+                    tracing::info!(target: "viewhop::ui", "Cooperative shutdown complete");
+                    application.quit();
+                    return;
+                }
                 _ => {}
             }
         }
         tracing::error!(target: "viewhop::ui", "Backend event channel closed");
         application.quit();
     });
+
     window.present();
     window
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use viewhop_core::protocol::wfd::video::H264Profile;
+    use viewhop_core::protocol::wfd::video::VideoFormat;
+
+    #[test]
+    fn streaming_copy_leads_with_receiver_and_never_claims_tv_visibility() {
+        let id = DeviceId::try_new("tv").unwrap();
+        let streaming = SessionState::Streaming {
+            device: id,
+            simulated: false,
+        };
+        assert_eq!(
+            session_headline(&streaming, "Living Room TV"),
+            "Sharing with Living Room TV"
+        );
+        let desc = session_description(&streaming, false);
+        assert!(desc.contains("Audio is not shared"));
+        assert!(!desc.to_lowercase().contains("visible on the tv"));
+    }
+
+    #[test]
+    fn stream_summary_distinguishes_negotiated_from_preference() {
+        let info = StreamingInfo {
+            video: VideoFormat {
+                mode: VideoMode::Hd,
+                profile: H264Profile::High,
+                level: 1,
+                r2: false,
+            },
+            encoder: "x264enc".into(),
+            bitrate_kbps: 4000,
+            peer: "192.0.2.2".parse().unwrap(),
+        };
+        assert_eq!(
+            format_stream_summary(&info, false),
+            "Streaming at 1280 × 720 · 30 fps · 4.0 Mbit/s target"
+        );
+        assert_eq!(
+            format_stream_summary(&info, true),
+            "Paused at 1280 × 720 · 30 fps · 4.0 Mbit/s target"
+        );
+        assert!(
+            format_preference_difference(Some(VideoMode::FullHd), VideoMode::Hd)
+                .unwrap()
+                .contains("1080p")
+        );
+        assert!(format_preference_difference(Some(VideoMode::Hd), VideoMode::Hd).is_none());
+    }
+
+    #[test]
+    fn empty_state_only_reports_no_displays_after_completed_empty_search() {
+        assert_ne!(
+            empty_state_copy(EmptyReason::Initial, false).1,
+            "No displays found"
+        );
+        assert_ne!(
+            empty_state_copy(EmptyReason::Searching, false).1,
+            "No displays found"
+        );
+        assert_ne!(
+            empty_state_copy(EmptyReason::UserStopped, false).1,
+            "No displays found"
+        );
+        assert_eq!(
+            empty_state_copy(EmptyReason::CompletedEmpty, false).1,
+            "No displays found"
+        );
+    }
+
+    #[test]
+    fn platform_notices_separate_wayland_missing_portal_and_x11_fallback() {
+        let wayland_no_portal = SystemCapabilities {
+            session_type: SessionType::Wayland,
+            portal_available: false,
+            p2p_interfaces: vec!["p2p0".into()],
+            ..Default::default()
+        };
+        let notice = platform_notice(&wayland_no_portal, false).unwrap();
+        assert_eq!(notice.severity, NoticeSeverity::Warning);
+        assert!(notice.title.contains("ScreenCast Portal"));
+
+        let x11_no_portal = SystemCapabilities {
+            session_type: SessionType::X11,
+            portal_available: false,
+            p2p_interfaces: vec!["p2p0".into()],
+            ..Default::default()
+        };
+        assert!(is_x11_fallback(&x11_no_portal, false));
+        assert!(!is_x11_fallback(&x11_no_portal, true));
+        assert!(platform_notice(&x11_no_portal, true).is_none());
+        let x11_notice = platform_notice(&x11_no_portal, false).unwrap();
+        assert!(x11_notice.title.contains("X11"));
+
+        let x11_no_p2p = SystemCapabilities {
+            session_type: SessionType::X11,
+            portal_available: false,
+            p2p_interfaces: Vec::new(),
+            ..Default::default()
+        };
+        assert!(is_x11_fallback(&x11_no_p2p, false));
+        let p2p_notice = platform_notice(&x11_no_p2p, false).unwrap();
+        assert_eq!(p2p_notice.severity, NoticeSeverity::Warning);
+        assert_eq!(p2p_notice.title, "No Wi-Fi Direct adapter detected");
+    }
+
+    #[test]
+    fn initial_x11_confirmation_protects_before_diagnostics() {
+        assert_eq!(
+            initial_x11_confirmation(SessionType::X11, false),
+            X11Confirmation::Unconfirmed
+        );
+        assert_eq!(
+            initial_x11_confirmation(SessionType::Wayland, false),
+            X11Confirmation::None
+        );
+        assert_eq!(
+            initial_x11_confirmation(SessionType::X11, true),
+            X11Confirmation::None
+        );
+        let x11_with_portal = SystemCapabilities {
+            session_type: SessionType::X11,
+            portal_available: true,
+            source_types: vec!["Monitor".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            confirmation_from_capabilities(&x11_with_portal, false),
+            X11Confirmation::None
+        );
+        let x11_without_portal = SystemCapabilities {
+            session_type: SessionType::X11,
+            portal_available: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            confirmation_from_capabilities(&x11_without_portal, false),
+            X11Confirmation::Fallback
+        );
+    }
+
+    #[test]
+    fn device_action_tooltips_include_receiver_name() {
+        assert!(
+            device_action_tooltip(
+                "Living Room TV",
+                PeerType::WirelessDisplayReceiver,
+                true,
+                false
+            )
+            .contains("Living Room TV")
+        );
+        assert!(
+            device_action_tooltip("Test TV", PeerType::WirelessDisplayReceiver, true, true)
+                .contains("Test TV")
+        );
+    }
 }

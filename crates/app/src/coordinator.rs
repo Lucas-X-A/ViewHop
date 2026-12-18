@@ -689,11 +689,11 @@ async fn capture_worker(
     let lease: Option<SelectedCapture> = if dummy {
         None
     } else {
-        Some(
-            capture::select_capture(&environment, request, cancel.clone())
-                .await
-                .map_err(|e| e.to_string())?,
-        )
+        match capture::select_capture(&environment, request, cancel.clone()).await {
+            Ok(lease) => Some(lease),
+            Err(error) if error.is_cancelled() => return Ok(()),
+            Err(error) => return Err(error.to_string()),
+        }
     };
     let (source, info) = if let Some(lease) = &lease {
         (lease.source(), lease.info())

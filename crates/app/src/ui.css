@@ -1,75 +1,148 @@
-.viewhop .wd-title {
-    font-size: 22px;
-    font-weight: 700;
+.viewhop .wd-section-title {
+    font-size: 1.05em;
+    font-weight: 600;
 }
 
 .viewhop .wd-heading {
     font-weight: 600;
 }
 
+.viewhop .wd-row-title {
+    font-weight: 600;
+}
+
 .viewhop .wd-caption {
-    font-size: 0.9em;
+    font-size: 0.92em;
 }
 
-.viewhop .dim-label {
-    opacity: 1;
-    color: mix(@theme_fg_color, @theme_base_color, 0.25);
+.viewhop .wd-secondary {
+    color: mix(@theme_fg_color, @theme_bg_color, 0.22);
 }
 
-.viewhop .wd-hero-icon {
-    color: @theme_selected_bg_color;
-    background-color: alpha(@theme_selected_bg_color, 0.12);
-    border-radius: 16px;
-    padding: 16px;
-}
-
-.viewhop .wd-card {
-    background-color: @theme_base_color;
-    color: @theme_fg_color;
-    border: 1px solid alpha(@theme_fg_color, 0.16);
-    border-radius: 12px;
-    padding: 18px;
-}
-
-.viewhop .wd-session {
-    border-color: @theme_selected_bg_color;
-}
-
-.viewhop .wd-devices {
-    background-color: transparent;
-}
-
-.viewhop .wd-devices > row {
-    padding: 0;
-    border-radius: 8px;
-}
-
-.viewhop .wd-devices > row + row {
-    border-top: 1px solid alpha(@theme_fg_color, 0.12);
-}
-
-.viewhop .wd-device {
-    padding: 14px 0;
-}
-
-.viewhop .wd-empty {
-    padding: 24px 12px;
-}
-
-.viewhop .wd-notice {
-    background-color: alpha(@warning_color, 0.12);
-    border: 1px solid alpha(@warning_color, 0.5);
-    border-radius: 10px;
-    padding: 12px;
+.viewhop .wd-numeric {
+    font-feature-settings: "tnum" 1;
 }
 
 .viewhop .wd-badge {
     background-color: alpha(@theme_fg_color, 0.1);
+    border: 1px solid @borders;
     border-radius: 6px;
-    padding: 4px 8px;
-    font-size: 0.9em;
+    padding: 2px 8px;
+    font-size: 0.88em;
+    font-weight: 600;
+}
+
+.viewhop .wd-surface {
+    background-color: @theme_base_color;
+    color: @theme_fg_color;
+    border: 1px solid @borders;
+    border-radius: 8px;
+    padding: 14px 16px;
+}
+
+.viewhop .wd-surface-compact {
+    background-color: @theme_base_color;
+    color: @theme_fg_color;
+    border: 1px solid @borders;
+    border-radius: 8px;
+    padding: 12px 14px;
+}
+
+.viewhop .wd-session-active {
+    border-color: @theme_selected_bg_color;
+    border-left-width: 3px;
+}
+
+.viewhop .wd-session-active:dir(rtl) {
+    border-left-width: 1px;
+    border-right-width: 3px;
+}
+
+.viewhop .wd-session-error {
+    background-color: mix(@theme_base_color, @error_color, 0.08);
+    border-color: @error_color;
+    border-left-width: 3px;
+}
+
+.viewhop .wd-session-error:dir(rtl) {
+    border-left-width: 1px;
+    border-right-width: 3px;
+}
+
+.viewhop .wd-notice {
+    border: 1px solid @borders;
+    border-left-width: 3px;
+    border-radius: 8px;
+    padding: 10px 12px;
+}
+
+.viewhop .wd-notice:dir(rtl) {
+    border-left-width: 1px;
+    border-right-width: 3px;
+}
+
+.viewhop .wd-notice-info {
+    background-color: mix(@theme_base_color, @theme_selected_bg_color, 0.08);
+    border-color: alpha(@theme_selected_bg_color, 0.55);
+}
+
+.viewhop .wd-notice-warning {
+    background-color: mix(@theme_base_color, @warning_color, 0.12);
+    border-color: @warning_color;
+}
+
+.viewhop .wd-notice-error {
+    background-color: mix(@theme_base_color, @error_color, 0.1);
+    border-color: @error_color;
+}
+
+.viewhop .wd-dismiss {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 2px;
+}
+
+.viewhop .wd-list {
+    background-color: @theme_base_color;
+    color: @theme_fg_color;
+    border: 1px solid @borders;
+    border-radius: 8px;
+}
+
+.viewhop .wd-list > row {
+    padding: 0;
+}
+
+.viewhop .wd-list > row:first-child {
+    border-top-left-radius: 7px;
+    border-top-right-radius: 7px;
+}
+
+.viewhop .wd-list > row:last-child {
+    border-bottom-left-radius: 7px;
+    border-bottom-right-radius: 7px;
+}
+
+.viewhop .wd-list > row + row {
+    border-top: 1px solid @borders;
+}
+
+.viewhop .wd-device {
+    padding: 11px 14px;
+}
+
+.viewhop .wd-empty {
+    padding: 24px 16px;
 }
 
 .viewhop .wd-tools {
-    padding: 4px 0;
+    padding: 2px 0;
+}
+
+.viewhop .wd-tools-body {
+    padding-top: 12px;
+}
+
+.viewhop .wd-diagnostics-view {
+    border-radius: 6px;
 }

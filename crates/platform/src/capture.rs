@@ -1,6 +1,6 @@
 use crate::environment::DesktopEnvironment;
-use ashpd::desktop::Session;
 use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
+use ashpd::desktop::{ResponseError, Session};
 use futures_util::StreamExt;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -35,6 +35,14 @@ pub enum PortalError {
 }
 
 impl PortalError {
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        matches!(
+            self,
+            Self::Cancelled | Self::Portal(ashpd::Error::Response(ResponseError::Cancelled))
+        )
+    }
+
     fn unavailable(&self) -> bool {
         match self {
             Self::Portal(ashpd::Error::PortalNotFound(_)) | Self::Unsupported => true,
@@ -259,7 +267,13 @@ impl CaptureBackend for PortalCaptureBackend {
                     options = options.set_cursor_mode(CursorMode::EMBEDDED);
                 }
             }
-            portal.select_sources(&session, options).await?.response()?;
+            match portal.select_sources(&session, options).await?.response() {
+                Ok(()) => {}
+                Err(ashpd::Error::Response(ResponseError::Cancelled)) => {
+                    return Err(PortalError::Cancelled);
+                }
+                Err(error) => return Err(error.into()),
+            }
             let stream = start_with_serial(&portal, &session).await?;
             let fd = portal
                 .open_pipe_wire_remote(&session, Default::default())
@@ -361,6 +375,12 @@ mod tests {
     #[test]
     fn cancellation_or_failure_never_authorizes_fallback() {
         assert!(!PortalError::Cancelled.unavailable());
+        assert!(PortalError::Cancelled.is_cancelled());
+        let portal_cancelled =
+            PortalError::Portal(ashpd::Error::Response(ResponseError::Cancelled));
+        assert!(portal_cancelled.is_cancelled());
+        assert!(!portal_cancelled.unavailable());
+        assert!(!PortalError::Portal(ashpd::Error::Response(ResponseError::Other)).is_cancelled());
         assert!(!PortalError::Timeout.unavailable());
         assert!(!PortalError::Response(2).unavailable());
         let portal_error =
