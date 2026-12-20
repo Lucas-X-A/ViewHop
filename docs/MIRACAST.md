@@ -26,8 +26,8 @@
 
 ## Video and transport
 
-The interface offers 720p/30 fps (the performance default), 720p/60 fps,
-1080p/30 fps, and larger standard modes that fit current monitors: 1920×1200,
+The interface offers 720p/30 fps (performance fallback), 720p/60 fps,
+1080p/30 fps (the default when a monitor supports Full HD), and larger standard modes that fit current monitors: 1920×1200,
 2560×1440, 2560×1600, 3840×2160, and 4096×2160. The choice applies to the next
 connection. Authorized capture pixel geometry, encoder tests, and TV capabilities
 limit the final mode; portal logical size is not treated as physical size.

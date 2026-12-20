@@ -4,7 +4,7 @@ use std::os::fd::AsRawFd;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use viewhop_core::traits::MediaPipeline;
-use viewhop_core::{CaptureSource, MediaEvent};
+use viewhop_core::{CaptureRegion, CaptureSource, MediaEvent, X11Target};
 
 #[derive(Debug, thiserror::Error)]
 pub enum MediaError {
@@ -73,11 +73,14 @@ pub(crate) fn capture_element(source: &CaptureSource) -> Result<gst::Element, Me
             }
             src
         }
-        CaptureSource::X11 { display } => {
+        CaptureSource::X11 { display, target } => {
             let src = element("ximagesrc")?;
             src.set_property("display-name", display);
             src.set_property("use-damage", false);
             src.set_property("do-timestamp", true);
+            if let X11Target::Monitor(region) = target {
+                configure_monitor(&src, *region)?;
+            }
             src
         }
         CaptureSource::Test => {
@@ -87,6 +90,61 @@ pub(crate) fn capture_element(source: &CaptureSource) -> Result<gst::Element, Me
         }
     };
     Ok(src)
+}
+
+const X11_MONITOR_CHANGED: &str =
+    "The selected X11 monitor layout changed. Choose a monitor again.";
+
+fn post_monitor_mismatch(src: &gst::Element) {
+    let _ = src.post_message(
+        gst::message::Error::builder(gst::CoreError::Negotiation, X11_MONITOR_CHANGED)
+            .src(src)
+            .build(),
+    );
+}
+
+fn configure_monitor(src: &gst::Element, region: CaptureRegion) -> Result<(), MediaError> {
+    let (x, y, end_x, end_y) = region.inclusive_bounds();
+    src.set_property("startx", x);
+    src.set_property("starty", y);
+    src.set_property("endx", end_x);
+    src.set_property("endy", end_y);
+
+    // ximagesrc can silently reset an out-of-range crop to the whole root.
+    // Check metadata at the source, before any scaler, queue or encoder. A new
+    // root could even have the requested size but a different capture origin.
+    let pad = src.static_pad("src").ok_or(MediaError::NoGeometry)?;
+    pad.add_probe(
+        gst::PadProbeType::BUFFER | gst::PadProbeType::BUFFER_LIST,
+        move |pad, info| {
+            if let Some(src) = pad.parent_element() {
+                if let Some(caps) = pad.current_caps()
+                    && matches_monitor(&src, &caps, region)
+                {
+                    return gst::PadProbeReturn::Ok;
+                }
+                post_monitor_mismatch(&src);
+            }
+            info.flow_res = Err(gst::FlowError::Error);
+            gst::PadProbeReturn::Handled
+        },
+    )
+    .ok_or(MediaError::NoGeometry)?;
+    Ok(())
+}
+
+fn matches_monitor(src: &gst::Element, caps: &gst::CapsRef, region: CaptureRegion) -> bool {
+    let (width, height) = region.pixels();
+    caps.structure(0).is_some_and(|video| {
+        video.get::<i32>("width").ok() == Some(width as i32)
+            && video.get::<i32>("height").ok() == Some(height as i32)
+            && (
+                src.property::<u32>("startx"),
+                src.property::<u32>("starty"),
+                src.property::<u32>("endx"),
+                src.property::<u32>("endy"),
+            ) == region.inclusive_bounds()
+    })
 }
 
 impl GstMediaPipeline {
@@ -249,6 +307,46 @@ impl Drop for GstMediaPipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn x11_source_guards_bounds_and_caps_before_scaling() {
+        gst::init().unwrap();
+        let region = CaptureRegion::try_new(1920, 160, 1600, 900).unwrap();
+        // Do not link or start this source. No connection to a display is needed.
+        let src = capture_element(&CaptureSource::X11 {
+            display: ":99".into(),
+            target: X11Target::Monitor(region),
+        })
+        .unwrap();
+        let caps = |width: i32, height: i32| {
+            gst::Caps::builder("video/x-raw")
+                .field("width", width)
+                .field("height", height)
+                .build()
+        };
+        assert_eq!(src.property::<u32>("endx"), 3519);
+        assert_eq!(src.property::<u32>("endy"), 1059);
+        assert!(matches_monitor(&src, &caps(1600, 900), region));
+        assert!(!matches_monitor(&src, &caps(1601, 900), region));
+        assert!(!matches_monitor(&src, &caps(3520, 1080), region));
+        src.set_property("startx", 0u32);
+        assert!(!matches_monitor(&src, &caps(1600, 900), region));
+
+        let pipeline = gst::Pipeline::new();
+        pipeline.add(&src).unwrap();
+        let bus = pipeline.bus().unwrap();
+        post_monitor_mismatch(&src);
+        let message = bus
+            .timed_pop_filtered(
+                gst::ClockTime::from_mseconds(100),
+                &[gst::MessageType::Error],
+            )
+            .expect("monitor mismatch must post an actionable bus error");
+        let gst::MessageView::Error(error) = message.view() else {
+            unreachable!()
+        };
+        assert_eq!(error.error().message(), X11_MONITOR_CHANGED);
+    }
+
     #[tokio::test]
     async fn generated_video_reaches_sink_and_stops() {
         let pipeline = GstMediaPipeline::try_new(CaptureSource::Test).unwrap();

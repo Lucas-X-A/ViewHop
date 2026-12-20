@@ -46,7 +46,10 @@ pub async fn collect(environment: &DesktopEnvironment) -> SystemCapabilities {
             caps.screencast_version = portal.version;
             caps.source_types = portal.source_types;
         }
-        Err(error) => caps.limitations.push(error.to_string()),
+        Err(error) => {
+            caps.portal_probe_failed = !error.unavailable();
+            caps.limitations.push(error.to_string());
+        }
     }
     match network {
         Ok(network) => {

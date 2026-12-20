@@ -89,7 +89,7 @@ fn gtk_dummy_vertical_slice() {
         let seen = preference_seen.clone();
         glib::MainContext::default().spawn_local(async move {
             while let Some(command) = sent.recv().await {
-                if let AppCommand::Connect(_, mode) = &command {
+                if let AppCommand::Connect(_, mode, CaptureRequest::PortalOnly) = &command {
                     assert_eq!(*mode, preferred);
                     seen.set(true);
                 }
@@ -153,7 +153,7 @@ fn gtk_dummy_vertical_slice() {
                             "resolution changes apply to the next connection"
                         );
                         commands
-                            .send(AppCommand::StartCapture(CaptureRequest))
+                            .send(AppCommand::StartCapture(CaptureRequest::PortalOnly))
                             .await
                             .unwrap();
                     }

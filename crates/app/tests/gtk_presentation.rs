@@ -8,6 +8,7 @@ use viewhop_app::ui;
 use viewhop_core::AppCommand;
 use viewhop_core::AppEvent;
 use viewhop_core::AppState;
+use viewhop_core::CaptureRequest;
 use viewhop_core::CaptureState;
 use viewhop_core::DeviceId;
 use viewhop_core::MediaEvent;
@@ -17,6 +18,7 @@ use viewhop_core::SessionType;
 use viewhop_core::SystemCapabilities;
 use viewhop_core::WfdCapability;
 use viewhop_core::WirelessDisplayDevice;
+use viewhop_core::X11Target;
 use viewhop_core::protocol::wfd::video::H264Profile;
 use viewhop_core::protocol::wfd::video::StreamingInfo;
 use viewhop_core::protocol::wfd::video::VideoFormat;
@@ -122,6 +124,328 @@ async fn state(
     settle().await;
 }
 
+fn expected_default_mode(window: &gtk::ApplicationWindow) -> VideoMode {
+    let monitors = WidgetExt::display(window).monitors();
+    let supports_full_hd = (0..monitors.n_items())
+        .filter_map(|i| monitors.item(i)?.downcast::<gtk::gdk::Monitor>().ok())
+        .any(|monitor| {
+            let geometry = monitor.geometry();
+            let scale = monitor.scale_factor().max(1) as u32;
+            VideoMode::FullHd.fits((
+                (geometry.width().max(0) as u32).saturating_mul(scale),
+                (geometry.height().max(0) as u32).saturating_mul(scale),
+            ))
+        });
+    if supports_full_hd {
+        VideoMode::FullHd
+    } else {
+        VideoMode::Hd
+    }
+}
+
+async fn exercise_x11_picker(
+    window: &gtk::ApplicationWindow,
+    events: &async_channel::Sender<AppEvent>,
+    received: &mut tokio::sync::mpsc::Receiver<AppCommand>,
+    mut peer: WirelessDisplayDevice,
+) {
+    let application = window.application().unwrap();
+    let id = peer.id.clone();
+    let tools: gtk::Expander = find(window.upcast_ref(), &|_: &gtk::Expander| true);
+    // X11 fallback requires explicit user confirmation before Connect.
+    events
+        .send(AppEvent::DiagnosticResult(Box::new(SystemCapabilities {
+            session_type: SessionType::X11,
+            portal_available: false,
+            p2p_interfaces: vec!["p2p0".into()],
+            ..Default::default()
+        })))
+        .await
+        .unwrap();
+    settle().await;
+    assert!(text(window, "Monitor selection on X11").is_mapped());
+
+    events
+        .send(AppEvent::DeviceAdded(peer.clone()))
+        .await
+        .unwrap();
+    settle().await;
+    let picker = || {
+        application
+            .windows()
+            .into_iter()
+            .find(|w| w.title().as_deref() == Some("Choose a monitor"))
+            .expect("X11 monitor picker")
+    };
+    let action = |dialog: &gtk::Window, name: &str| {
+        find(dialog.upcast_ref(), &|b: &gtk::Button| {
+            b.label().as_deref() == Some(name)
+        })
+    };
+    let options = |dialog: &gtk::Window| {
+        let mut buttons = Vec::new();
+        collect_all(
+            dialog.upcast_ref(),
+            &|_: &gtk::CheckButton| true,
+            &mut buttons,
+        );
+        buttons
+    };
+    let focused = |name: &str| {
+        assert_eq!(
+            GtkWindowExt::focus(window),
+            Some(button(window, name).upcast())
+        );
+    };
+    let monitors = WidgetExt::display(window).monitors();
+    let count = monitors.n_items() as usize;
+    assert!(count > 0);
+    let share = button(window, "Share screen");
+    share.grab_focus();
+    share.emit_clicked();
+    settle().await;
+    assert!(received.try_recv().is_err());
+    let modal = picker();
+    assert!(modal.is_modal());
+    assert_eq!(
+        modal.property::<gtk::AccessibleRole>("accessible-role"),
+        gtk::AccessibleRole::Dialog
+    );
+    assert_eq!(
+        modal.transient_for(),
+        Some(window.clone().upcast::<gtk::Window>())
+    );
+    assert!(find::<gtk::Label>(modal.upcast_ref(), &|l| l.text().contains(&peer.name)).wraps());
+    let radios = options(&modal);
+    assert_eq!(radios.len(), count + usize::from(count > 1));
+    assert_eq!(
+        GtkWindowExt::focus(&modal),
+        Some(radios[0].clone().upcast())
+    );
+    for radio in &radios {
+        assert_eq!(
+            radio.property::<gtk::AccessibleRole>("accessible-role"),
+            if count > 1 {
+                gtk::AccessibleRole::Radio
+            } else {
+                gtk::AccessibleRole::Checkbox
+            }
+        );
+        assert!(radio.is_focusable());
+        assert_eq!(radio.is_active(), count == 1);
+    }
+    assert_eq!(action(&modal, "Share screen").is_sensitive(), count == 1);
+    assert!(
+        find::<gtk::Label>(radios[0].upcast_ref(), &|l| l
+            .text()
+            .contains("px · Position"))
+        .wraps()
+    );
+    action(&modal, "Cancel").emit_clicked();
+    settle().await;
+    assert!(received.try_recv().is_err());
+    focused("Share screen");
+
+    // A change to the existing monitor object must invalidate the snapshot too.
+    share.emit_clicked();
+    settle().await;
+    let stale_action = action(&picker(), "Share screen");
+    monitors.item(0).unwrap().notify("geometry");
+    settle().await;
+    assert_eq!(application.windows().len(), 1);
+    assert!(text_containing(window, "monitor layout changed").is_mapped());
+    stale_action.emit_clicked();
+    assert!(received.try_recv().is_err());
+    focused("Share screen");
+
+    // The target may stop accepting sessions while the picker is open.
+    share.emit_clicked();
+    settle().await;
+    peer.wfd.as_mut().unwrap().session_available = false;
+    events
+        .send(AppEvent::DeviceUpdated(peer.clone()))
+        .await
+        .unwrap();
+    settle().await;
+    assert_eq!(application.windows().len(), 1);
+    assert!(!share.is_sensitive());
+    focused("Search for devices");
+    peer.wfd.as_mut().unwrap().session_available = true;
+    events
+        .send(AppEvent::DeviceUpdated(peer.clone()))
+        .await
+        .unwrap();
+    settle().await;
+
+    // Removing the target device while the X11 modal is open must auto-close the stale modal.
+    share.grab_focus();
+    share.emit_clicked();
+    settle().await;
+    assert_eq!(application.windows().len(), 2);
+    events
+        .send(AppEvent::DeviceRemoved(id.clone()))
+        .await
+        .unwrap();
+    settle().await;
+    assert_eq!(application.windows().len(), 1);
+    assert!(received.try_recv().is_err());
+    focused("Search for devices");
+
+    events
+        .send(AppEvent::DeviceAdded(peer.clone()))
+        .await
+        .unwrap();
+    settle().await;
+    button(window, "Share screen").emit_clicked();
+    settle().await;
+    let modal = picker();
+    let radios = options(&modal);
+    let selected = count - 1;
+    if count > 1 {
+        radios[0].set_active(true);
+        assert!(action(&modal, "Share screen").is_sensitive());
+        radios[selected].set_active(true);
+        assert!(
+            action(&modal, "Share screen").is_sensitive(),
+            "switching radio options must keep Share screen sensitive"
+        );
+    } else {
+        radios[0].set_active(false);
+        assert!(!action(&modal, "Share screen").is_sensitive());
+        radios[0].set_active(true);
+        assert!(action(&modal, "Share screen").is_sensitive());
+    }
+    action(&modal, "Share screen").emit_clicked();
+    settle().await;
+    let expected_mode = expected_default_mode(window);
+    let Ok(AppCommand::Connect(device, mode, CaptureRequest::AllowX11(X11Target::Monitor(region)))) =
+        received.try_recv()
+    else {
+        panic!("Share must send a monitor region and preserve the video mode")
+    };
+    assert_eq!(device, id);
+    assert_eq!(mode, expected_mode);
+    let monitor = monitors
+        .item(selected as u32)
+        .unwrap()
+        .downcast::<gtk::gdk::Monitor>()
+        .unwrap();
+    let rect = monitor.geometry();
+    let scale = monitor.scale_factor();
+    assert_eq!(
+        region,
+        viewhop_core::CaptureRegion::try_new(
+            rect.x() * scale,
+            rect.y() * scale,
+            rect.width() * scale,
+            rect.height() * scale
+        )
+        .unwrap()
+    );
+
+    tools.set_expanded(true);
+    settle().await;
+    let local = button(window, "Test local capture");
+    local.grab_focus();
+    local.emit_clicked();
+    settle().await;
+    let modal = picker();
+    assert!(!action(&modal, "Start capture").has_default());
+    assert!(received.try_recv().is_err());
+    let controllers = modal.observe_controllers();
+    let keys = (0..controllers.n_items())
+        .find_map(|i| {
+            controllers
+                .item(i)?
+                .downcast::<gtk::EventControllerKey>()
+                .ok()
+                .filter(|keys| keys.propagation_phase() == gtk::PropagationPhase::Capture)
+        })
+        .expect("Escape controller");
+    assert!(keys.emit_by_name::<bool>(
+        "key-pressed",
+        &[
+            &gtk::gdk::Key::Escape,
+            &0u32,
+            &gtk::gdk::ModifierType::empty()
+        ]
+    ));
+    settle().await;
+    assert_eq!(application.windows().len(), 1);
+    focused("Test local capture");
+    local.emit_clicked();
+    settle().await;
+    picker().close();
+    settle().await;
+    focused("Test local capture");
+    assert!(received.try_recv().is_err());
+    local.emit_clicked();
+    settle().await;
+    let modal = picker();
+    options(&modal)[selected].set_active(true);
+    action(&modal, "Start capture").emit_clicked();
+    settle().await;
+    assert!(matches!(received.try_recv(), Ok(AppCommand::StartCapture(
+                CaptureRequest::AllowX11(X11Target::Monitor(actual)))) if actual == region));
+    let info = viewhop_core::CaptureInfo {
+        backend: viewhop_core::CaptureKind::X11(X11Target::Monitor(region)),
+        logical_size: None,
+    };
+    state(events, SessionState::Idle, CaptureState::Selecting).await;
+    events
+        .send(AppEvent::CaptureSourceSelected(info.clone()))
+        .await
+        .unwrap();
+    state(events, SessionState::Idle, CaptureState::Running).await;
+    events.send(AppEvent::CaptureStarted(info)).await.unwrap();
+    settle().await;
+    assert!(text_containing(window, "Capturing the selected X11 monitor").is_mapped());
+    monitors.item(0).unwrap().notify("geometry");
+    monitors.item(0).unwrap().notify("scale-factor");
+    settle().await;
+    assert!(matches!(received.try_recv(), Ok(AppCommand::StopCapture)));
+    assert!(received.try_recv().is_err());
+    state(events, SessionState::Idle, CaptureState::Stopped).await;
+    events.send(AppEvent::CaptureStopped).await.unwrap();
+    settle().await;
+    if count > 1 {
+        local.emit_clicked();
+        settle().await;
+        let modal = picker();
+        let all = options(&modal).pop().unwrap();
+        assert!(!all.is_active());
+        all.set_active(true);
+        action(&modal, "Start capture").emit_clicked();
+        settle().await;
+        assert!(matches!(
+            received.try_recv(),
+            Ok(AppCommand::StartCapture(CaptureRequest::AllowX11(
+                X11Target::EntireDesktop
+            )))
+        ));
+    }
+    // A fresh portal result invalidates any pending fallback choice.
+    local.emit_clicked();
+    settle().await;
+    assert_eq!(application.windows().len(), 2);
+
+    // Clear X11 fallback before testing local capture disclosure.
+    events
+        .send(AppEvent::DiagnosticResult(Box::new(SystemCapabilities {
+            session_type: SessionType::Wayland,
+            portal_available: true,
+            source_types: vec!["Monitor".into()],
+            p2p_interfaces: vec!["p2p0".into()],
+            ..Default::default()
+        })))
+        .await
+        .unwrap();
+    settle().await;
+
+    assert_eq!(application.windows().len(), 1);
+    assert!(received.try_recv().is_err());
+}
+
 /// Exercises real-session presentation without accessing a portal or Wi-Fi.
 #[test]
 #[ignore = "requires a display; run with Xvfb or Broadway and --test-threads=1"]
@@ -160,6 +484,17 @@ fn gtk_session_actions_and_disclosure() {
                 count_visible_suggested_actions(&window) <= 1,
                 "at most one emphasized affirmative action at a time"
             );
+
+            if WidgetExt::display(&window).type_().name().contains("X11")
+                && std::env::var("XDG_SESSION_TYPE").as_deref() != Ok("wayland")
+                && std::env::var_os("WAYLAND_DISPLAY").is_none()
+            {
+                let local = button(&window, "Test local capture");
+                assert!(!local.is_sensitive());
+                local.emit_clicked();
+                assert!(received.try_recv().is_err());
+                assert!(text(&window, "Checking ScreenCast Portal…").is_mapped());
+            }
 
             // Copy diagnostics stays disabled until initial capabilities arrive.
             assert!(!button(&window, "Copy").is_sensitive());
@@ -315,10 +650,12 @@ fn gtk_session_actions_and_disclosure() {
                 .await
                 .unwrap();
             settle().await;
+            let expected_mode = expected_default_mode(&window);
             connect.emit_clicked();
             assert!(matches!(
                 received.try_recv(),
-                Ok(AppCommand::Connect(device, VideoMode::Hd)) if device == id
+                Ok(AppCommand::Connect(device, mode, CaptureRequest::PortalOnly))
+                    if device == id && mode == expected_mode
             ));
             events
                 .send(AppEvent::DeviceRemoved(id.clone()))
@@ -472,91 +809,7 @@ fn gtk_session_actions_and_disclosure() {
             settle().await;
             assert!(text(&window, "No Wi-Fi Direct adapter detected").is_mapped());
 
-            // X11 fallback requires explicit user confirmation before Connect.
-            events
-                .send(AppEvent::DiagnosticResult(Box::new(SystemCapabilities {
-                    session_type: SessionType::X11,
-                    portal_available: false,
-                    p2p_interfaces: vec!["p2p0".into()],
-                    ..Default::default()
-                })))
-                .await
-                .unwrap();
-            settle().await;
-            assert!(text(&window, "Full-desktop capture on X11").is_mapped());
-
-            events
-                .send(AppEvent::DeviceAdded(peer.clone()))
-                .await
-                .unwrap();
-            settle().await;
-            button(&window, "Share screen").emit_clicked();
-            settle().await;
-            assert!(
-                received.try_recv().is_err(),
-                "X11 fallback must require confirmation before sending Connect"
-            );
-            let modal = application
-                .windows()
-                .into_iter()
-                .find(|w| w.upcast_ref::<gtk::Widget>() != window.upcast_ref::<gtk::Widget>())
-                .expect("X11 disclosure confirmation window");
-            find::<gtk::Button>(modal.upcast_ref(), &|b: &gtk::Button| {
-                b.label().as_deref() == Some("Cancel")
-            })
-            .emit_clicked();
-            settle().await;
-            assert!(received.try_recv().is_err());
-
-            // Removing the target device while the X11 modal is open must auto-close the stale modal.
-            button(&window, "Share screen").emit_clicked();
-            settle().await;
-            assert_eq!(application.windows().len(), 2);
-            events
-                .send(AppEvent::DeviceRemoved(id.clone()))
-                .await
-                .unwrap();
-            settle().await;
-            assert_eq!(
-                application.windows().len(),
-                1,
-                "stale X11 confirmation modal must close when target device disappears"
-            );
-
-            events
-                .send(AppEvent::DeviceAdded(peer.clone()))
-                .await
-                .unwrap();
-            settle().await;
-            button(&window, "Share screen").emit_clicked();
-            settle().await;
-            let modal = application
-                .windows()
-                .into_iter()
-                .find(|w| w.upcast_ref::<gtk::Widget>() != window.upcast_ref::<gtk::Widget>())
-                .expect("X11 disclosure confirmation window");
-            find::<gtk::Button>(modal.upcast_ref(), &|b: &gtk::Button| {
-                b.label().as_deref() == Some("Share entire desktop")
-            })
-            .emit_clicked();
-            settle().await;
-            assert!(matches!(received.try_recv(), Ok(AppCommand::Connect(_, _))));
-
-            // Clear X11 fallback before testing local capture disclosure.
-            events
-                .send(AppEvent::DiagnosticResult(Box::new(SystemCapabilities {
-                    session_type: SessionType::Wayland,
-                    portal_available: true,
-                    source_types: vec!["Monitor".into()],
-                    p2p_interfaces: vec!["p2p0".into()],
-                    ..Default::default()
-                })))
-                .await
-                .unwrap();
-            settle().await;
-
-            tools.set_expanded(true);
-            settle().await;
+            exercise_x11_picker(&window, &events, &mut received, peer).await;
             assert!(text(&window, "Frames consumed").is_mapped());
             events
                 .send(AppEvent::Media(MediaEvent::Frames(42)))
@@ -569,7 +822,7 @@ fn gtk_session_actions_and_disclosure() {
             capture_btn.emit_clicked();
             assert!(matches!(
                 received.try_recv(),
-                Ok(AppCommand::StartCapture(_))
+                Ok(AppCommand::StartCapture(CaptureRequest::PortalOnly))
             ));
             state(&events, SessionState::Idle, CaptureState::Selecting).await;
             assert!(!capture_btn.is_sensitive());

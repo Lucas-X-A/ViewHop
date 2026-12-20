@@ -13,6 +13,7 @@ use viewhop_core::AppCommand;
 use viewhop_core::AppEvent;
 use viewhop_core::AppState;
 use viewhop_core::CaptureKind;
+use viewhop_core::CaptureRegion;
 use viewhop_core::CaptureRequest;
 use viewhop_core::CaptureState;
 use viewhop_core::DeviceId;
@@ -21,6 +22,7 @@ use viewhop_core::PeerType;
 use viewhop_core::SessionState;
 use viewhop_core::SessionType;
 use viewhop_core::SystemCapabilities;
+use viewhop_core::X11Target;
 use viewhop_core::protocol::wfd::video::StreamingInfo;
 use viewhop_core::protocol::wfd::video::VideoMode;
 use viewhop_platform::environment::DesktopEnvironment;
@@ -222,6 +224,7 @@ struct UiState {
     empty_reason: Option<EmptyReason>,
     x11_confirmation: X11Confirmation,
     capture_backend: Option<CaptureKind>,
+    stopping_changed_monitor: bool,
 }
 
 impl UiState {
@@ -264,12 +267,6 @@ fn single_line_label(text: &str) -> gtk::Label {
 fn heading(text: &str) -> gtk::Label {
     let title = wrapped_label(text);
     title.add_css_class("wd-heading");
-    title
-}
-
-fn section_title(text: &str) -> gtk::Label {
-    let title = wrapped_label(text);
-    title.add_css_class("wd-section-title");
     title
 }
 
@@ -319,7 +316,10 @@ fn has_monitor_portal(caps: &SystemCapabilities) -> bool {
 
 #[must_use]
 fn is_x11_fallback(caps: &SystemCapabilities, dummy: bool) -> bool {
-    !dummy && caps.session_type == SessionType::X11 && !has_monitor_portal(caps)
+    !dummy
+        && caps.session_type == SessionType::X11
+        && !caps.portal_probe_failed
+        && !has_monitor_portal(caps)
 }
 
 #[must_use]
@@ -356,6 +356,17 @@ fn platform_notice(caps: &SystemCapabilities, dummy: bool) -> Option<PlatformNot
     if dummy {
         return None;
     }
+    if caps.portal_probe_failed {
+        return Some(PlatformNotice {
+            severity: NoticeSeverity::Warning,
+            title: "Could not check ScreenCast Portal",
+            body: if caps.session_type == SessionType::X11 {
+                "Refresh diagnostics to try again. A portal error cannot authorize X11 capture."
+            } else {
+                "Refresh diagnostics to try again before sharing or testing local capture."
+            },
+        });
+    }
     if caps.session_type == SessionType::Wayland && !has_monitor_portal(caps) {
         return Some(PlatformNotice {
             severity: NoticeSeverity::Warning,
@@ -373,8 +384,8 @@ fn platform_notice(caps: &SystemCapabilities, dummy: bool) -> Option<PlatformNot
     if is_x11_fallback(caps, dummy) {
         return Some(PlatformNotice {
             severity: NoticeSeverity::Info,
-            title: "Full-desktop capture on X11",
-            body: "ScreenCast Portal is unavailable. Sharing or local capture will capture your entire X11 desktop across all monitors.",
+            title: "Monitor selection on X11",
+            body: "ScreenCast Portal is unavailable. Choose a monitor in ViewHop before sharing or testing local capture.",
         });
     }
     None
@@ -522,15 +533,22 @@ fn capture_status_text(
         CaptureState::Selecting | CaptureState::Ready => {
             if dummy {
                 "Preparing simulated test video…"
+            } else if matches!(backend, Some(CaptureKind::X11(_))) {
+                "Preparing the selected X11 capture…"
             } else {
-                "Select a screen in the system dialog…"
+                "Preparing capture. Choose a monitor if prompted…"
             }
         }
         CaptureState::Running => match backend {
             Some(CaptureKind::Portal) => {
                 "Capturing monitor through the system portal (no preview or file)."
             }
-            Some(CaptureKind::X11) => "Capturing the entire X11 desktop (no preview or file).",
+            Some(CaptureKind::X11(X11Target::Monitor(_))) => {
+                "Capturing the selected X11 monitor (no preview or file)."
+            }
+            Some(CaptureKind::X11(X11Target::EntireDesktop)) => {
+                "Capturing the entire X11 desktop (no preview or file)."
+            }
             Some(CaptureKind::Dummy) => "Capturing simulated test video (no preview or file).",
             None => "Local capture test running (no preview or file).",
         },
@@ -560,25 +578,27 @@ fn monitor_modes(display: &gtk::gdk::Display) -> Vec<VideoMode> {
         .collect()
 }
 
+fn preferred_mode_index(available: &[VideoMode], current: Option<VideoMode>) -> usize {
+    current
+        .and_then(|mode| available.iter().position(|candidate| *candidate == mode))
+        .or_else(|| {
+            available
+                .iter()
+                .position(|candidate| *candidate == VideoMode::default())
+        })
+        .unwrap_or(0)
+}
+
 fn refresh_modes(
     display: &gtk::gdk::Display,
     dropdown: &gtk::DropDown,
     modes: &RefCell<Vec<VideoMode>>,
 ) {
-    let selected = modes
-        .borrow()
-        .get(dropdown.selected() as usize)
-        .copied()
-        .unwrap_or_default();
+    let selected = modes.borrow().get(dropdown.selected() as usize).copied();
     let available = monitor_modes(display);
     let labels: Vec<_> = available.iter().map(|mode| mode.label()).collect();
     dropdown.set_model(Some(&gtk::StringList::new(&labels)));
-    dropdown.set_selected(
-        available
-            .iter()
-            .position(|mode| *mode == selected)
-            .unwrap_or(0) as u32,
-    );
+    dropdown.set_selected(preferred_mode_index(&available, selected) as u32);
     *modes.borrow_mut() = available;
 }
 
@@ -628,137 +648,313 @@ impl NoticeWidgets {
     }
 }
 
+/// GDK X11 divides RandR origins and extents by the screen scale. Do not
+/// rebase the layout or infer the origin by adding preceding monitor widths.
+fn x11_region(x: i32, y: i32, width: i32, height: i32, scale: i32) -> Option<CaptureRegion> {
+    if scale <= 0 {
+        return None;
+    }
+    CaptureRegion::try_new(
+        x.checked_mul(scale)?,
+        y.checked_mul(scale)?,
+        width.checked_mul(scale)?,
+        height.checked_mul(scale)?,
+    )
+    .ok()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct MonitorChoice {
+    name: String,
+    details: String,
+    target: X11Target,
+}
+
+fn monitor_choice(
+    index: u32,
+    connector: Option<&str>,
+    model: Option<&str>,
+    region: CaptureRegion,
+) -> MonitorChoice {
+    let mut name = format!("Monitor {}", index + 1);
+    let connector = connector.map(str::trim).filter(|s| !s.is_empty());
+    let model = model
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && Some(*s) != connector);
+    for part in [connector, model].into_iter().flatten() {
+        name.push_str(" · ");
+        name.push_str(part);
+    }
+    let (x, y, _, _) = region.inclusive_bounds();
+    let (width, height) = region.pixels();
+    MonitorChoice {
+        name,
+        details: format!("{width} × {height} px · Position ({x}, {y})"),
+        target: X11Target::Monitor(region),
+    }
+}
+
+fn monitor_choices(display: &gtk::gdk::Display) -> Vec<MonitorChoice> {
+    let monitors = display.monitors();
+    let mut choices = Vec::new();
+    for index in 0..monitors.n_items() {
+        let Some(monitor) = monitors.item(index).and_downcast::<gtk::gdk::Monitor>() else {
+            continue;
+        };
+        let rect = monitor.geometry();
+        if monitor.is_valid()
+            && let Some(region) = x11_region(
+                rect.x(),
+                rect.y(),
+                rect.width(),
+                rect.height(),
+                monitor.scale_factor(),
+            )
+        {
+            choices.push(monitor_choice(
+                index,
+                monitor.connector().as_deref(),
+                monitor.model().as_deref(),
+                region,
+            ));
+        }
+    }
+    include_desktop_option(choices)
+}
+
+fn include_desktop_option(mut choices: Vec<MonitorChoice>) -> Vec<MonitorChoice> {
+    if choices.len() > 1 {
+        choices.push(MonitorChoice {
+            name: "Entire desktop (all monitors)".into(),
+            details: "Includes everything visible on every monitor.".into(),
+            target: X11Target::EntireDesktop,
+        });
+    }
+    choices
+}
+
+const LAYOUT_CHANGED: &str = "The monitor layout changed. Choose a monitor again.";
+
+fn invalidate_picker(active: &RefCell<Option<ActiveConfirmDialog>>, notice: &NoticeWidgets) {
+    let dialog = active.borrow().as_ref().map(|entry| entry.dialog.clone());
+    if let Some(dialog) = dialog {
+        dialog.close();
+        notice.show(NoticeSeverity::Warning, LAYOUT_CHANGED);
+    }
+}
+
 struct ConfirmDialogSpec {
-    title: &'static str,
     body: String,
     confirm_label: &'static str,
     target: ConfirmTarget,
-    return_focus: gtk::Widget,
+    return_focus: gtk::Button,
 }
 
-fn confirm_x11_full_desktop(
+fn monitor_button(choice: &MonitorChoice) -> gtk::CheckButton {
+    // gtk-rs gates AccessibleExtManual behind GTK 4.10. GtkBuilder can
+    // set these properties on our minimum GTK 4.8, like the device rows.
+    let xml = format!(
+        r#"<interface>
+            <object class="GtkCheckButton" id="option">
+                <accessibility>
+                    <property name="label">{}</property>
+                    <property name="description">{}</property>
+                </accessibility>
+            </object>
+        </interface>"#,
+        glib::markup_escape_text(&choice.name),
+        glib::markup_escape_text(&choice.details),
+    );
+    let row: gtk::CheckButton = gtk::Builder::from_string(&xml)
+        .object("option")
+        .expect("monitor radio button in builder template");
+    let labels = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    labels.append(&heading(&choice.name));
+    let details = wrapped_label(&choice.details);
+    details.add_css_class("wd-secondary");
+    details.add_css_class("wd-caption");
+    details.add_css_class("wd-numeric");
+    labels.append(&details);
+    row.set_child(Some(&labels));
+    row.add_css_class("wd-monitor");
+    row
+}
+
+fn choose_x11_monitor(
     parent: &gtk::ApplicationWindow,
     active_confirm: &Rc<RefCell<Option<ActiveConfirmDialog>>>,
     restore_focus: Rc<dyn Fn()>,
+    notice: &NoticeWidgets,
     spec: ConfirmDialogSpec,
-    on_confirm: impl Fn() + 'static,
+    on_confirm: impl Fn(CaptureRequest) + 'static,
 ) {
-    let previous = active_confirm.borrow_mut().take();
-    if let Some(prev) = previous {
-        prev.dialog.close();
+    if active_confirm.borrow().is_some() {
+        return;
+    }
+    let display = WidgetExt::display(parent);
+    let choices = monitor_choices(&display);
+    if choices.is_empty() {
+        notice.show(
+            NoticeSeverity::Warning,
+            "No usable X11 monitor found. Check your display settings and try again.",
+        );
+        return;
     }
 
-    let mut builder = gtk::Window::builder()
+    let dialog = gtk::Window::builder()
         .transient_for(parent)
         .modal(true)
         .destroy_with_parent(true)
-        .title("Confirm full-desktop capture")
-        .default_width(420);
-    if let Some(app) = parent.application() {
-        builder = builder.application(&app);
-    }
-    let dialog = builder.build();
+        .title("Choose a monitor")
+        .accessible_role(gtk::AccessibleRole::Dialog)
+        .default_width(440)
+        .build();
+    dialog.set_application(parent.application().as_ref());
     dialog.add_css_class("viewhop");
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    content.set_margin_top(20);
-    content.set_margin_bottom(20);
-    content.set_margin_start(20);
-    content.set_margin_end(20);
-
-    let header = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    let icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
-    icon.set_pixel_size(20);
-    icon.set_valign(gtk::Align::Center);
-    header.append(&icon);
-    let title = section_title(spec.title);
-    header.append(&title);
-    content.append(&header);
+    content.set_margin_top(18);
+    content.set_margin_bottom(18);
+    content.set_margin_start(18);
+    content.set_margin_end(18);
 
     let body = wrapped_label(&spec.body);
-    body.add_css_class("wd-secondary");
     content.append(&body);
-
-    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    actions.set_halign(gtk::Align::End);
-    actions.set_margin_top(8);
-
     let cancel = gtk::Button::with_label("Cancel");
     let proceed = gtk::Button::with_label(spec.confirm_label);
     proceed.add_css_class("suggested-action");
+    proceed.set_sensitive(false);
+
+    let options = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    let mut buttons = Vec::new();
+    for choice in &choices {
+        let row = monitor_button(choice);
+        if choices.len() > 1 {
+            row.set_property("accessible-role", gtk::AccessibleRole::Radio);
+        }
+        if let Some(first) = buttons.first() {
+            row.set_group(Some(first));
+        }
+        options.append(&row);
+        buttons.push(row);
+    }
+    let group: Vec<_> = buttons
+        .iter()
+        .map(glib::object::ObjectExt::downgrade)
+        .collect();
+    for row in &buttons {
+        let action = proceed.downgrade();
+        let group = group.clone();
+        row.connect_toggled(move |_| {
+            if let Some(action) = action.upgrade() {
+                let any_active = group
+                    .iter()
+                    .filter_map(glib::WeakRef::upgrade)
+                    .any(|button| button.is_active());
+                action.set_sensitive(any_active);
+            }
+        });
+    }
+    if buttons.len() == 1 {
+        buttons[0].set_active(true);
+    }
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .min_content_height(84)
+        .max_content_height(300)
+        .propagate_natural_height(true)
+        .vexpand(true)
+        .child(&options)
+        .build();
+    content.append(&scroll);
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    actions.set_halign(gtk::Align::End);
     actions.append(&cancel);
     actions.append(&proceed);
     content.append(&actions);
-
     dialog.set_child(Some(&content));
 
     *active_confirm.borrow_mut() = Some(ActiveConfirmDialog {
         dialog: dialog.clone(),
         target: spec.target,
     });
-
-    let confirmed = Rc::new(Cell::new(false));
+    let first = buttons[0].clone();
     {
-        let dialog_ref = dialog.clone();
-        cancel.connect_clicked(move |_| dialog_ref.close());
-    }
-    {
-        let dialog_ref = dialog.clone();
-        let confirmed = confirmed.clone();
-        let active_confirm = active_confirm.clone();
-        proceed.connect_clicked(move |_| {
-            confirmed.set(true);
-            let matches = active_confirm
-                .borrow()
-                .as_ref()
-                .is_some_and(|entry| entry.dialog == dialog_ref);
-            if matches {
-                active_confirm.borrow_mut().take();
+        let dialog = dialog.downgrade();
+        cancel.connect_clicked(move |_| {
+            if let Some(dialog) = dialog.upgrade() {
+                dialog.close();
             }
-            dialog_ref.close();
-            on_confirm();
         });
     }
     {
-        let confirmed = confirmed.clone();
-        let active_confirm = active_confirm.clone();
-        let return_focus = spec.return_focus;
-        dialog.connect_destroy(move |destroyed| {
-            let matches = active_confirm
+        let dialog = dialog.downgrade();
+        let active = Rc::downgrade(active_confirm);
+        let notice = notice.clone();
+        proceed.connect_clicked(move |_| {
+            let (Some(dialog), Some(active)) = (dialog.upgrade(), active.upgrade()) else {
+                return;
+            };
+            if !active
                 .borrow()
                 .as_ref()
-                .is_some_and(|entry| entry.dialog == *destroyed);
-            if matches {
-                active_confirm.borrow_mut().take();
+                .is_some_and(|entry| entry.dialog == dialog)
+            {
+                return;
             }
-            if !confirmed.get() {
+            let Some(index) = buttons.iter().position(gtk::CheckButton::is_active) else {
+                return;
+            };
+            if monitor_choices(&display) != choices {
+                invalidate_picker(&active, &notice);
+                return;
+            }
+            dialog.close();
+            on_confirm(CaptureRequest::AllowX11(choices[index].target));
+        });
+    }
+    {
+        let active = Rc::downgrade(active_confirm);
+        let return_focus = spec.return_focus.downgrade();
+        dialog.connect_close_request(move |closing| {
+            if let Some(active) = active.upgrade()
+                && active
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|entry| entry.dialog == *closing)
+            {
+                active.borrow_mut().take();
                 let return_focus = return_focus.clone();
                 let restore_focus = restore_focus.clone();
                 glib::idle_add_local_once(move || {
-                    if return_focus.is_mapped() && return_focus.is_sensitive() {
-                        return_focus.grab_focus();
-                    } else {
-                        restore_focus();
+                    if let Some(button) = return_focus.upgrade()
+                        && button.is_mapped()
+                        && button.is_sensitive()
+                        && button.grab_focus()
+                    {
+                        return;
                     }
+                    restore_focus();
                 });
             }
+            glib::Propagation::Proceed
         });
     }
-    let shortcuts = gtk::ShortcutController::new();
-    shortcuts.set_scope(gtk::ShortcutScope::Local);
-    {
-        let dialog_ref = dialog.clone();
-        shortcuts.add_shortcut(gtk::Shortcut::new(
-            gtk::ShortcutTrigger::parse_string("Escape"),
-            Some(gtk::CallbackAction::new(move |_, _| {
-                dialog_ref.close();
-                glib::Propagation::Stop
-            })),
-        ));
-    }
-    dialog.add_controller(shortcuts);
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(move |controller, key, _, _| {
+        if key == gtk::gdk::Key::Escape
+            && let Some(dialog) = controller.widget().and_downcast::<gtk::Window>()
+        {
+            dialog.close();
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    dialog.add_controller(keys);
     dialog.present();
-    cancel.grab_focus();
+    first.grab_focus();
+    dialog.set_focus_visible(true);
 }
 
 fn focus_needs_restore(window: &gtk::ApplicationWindow) -> bool {
@@ -830,7 +1026,7 @@ pub fn build(
         .build();
     window.set_child(Some(&page));
 
-    // Platform prerequisite notice (e.g. missing Wayland ScreenCast Portal or X11 full-desktop fallback).
+    // Platform prerequisite notice (e.g. missing Wayland ScreenCast Portal or X11 monitor selection).
     let prereq_box = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     prereq_box.add_css_class("wd-notice");
     prereq_box.set_visible(false);
@@ -1037,12 +1233,47 @@ pub fn build(
     resolution.set_tooltip_text(Some(
         "Choose before connecting. The selected screen, encoder, and TV may require a lower mode. 60 fps requires support from all three.",
     ));
-    let resolution_modes = Rc::new(RefCell::new(vec![VideoMode::Hd]));
+    let resolution_modes = Rc::new(RefCell::new(Vec::new()));
     refresh_modes(&display, &resolution, &resolution_modes);
     // GDK objects stay on the GTK thread. Pixel geometry is verified again using
     // the authorized capture stream before any mode is offered to the TV.
+    let initial_session =
+        DesktopEnvironment::detect(Some(display_session_hint(&display))).session_type;
+    let ui_state = Rc::new(RefCell::new(UiState {
+        x11_confirmation: initial_x11_confirmation(initial_session, dummy),
+        ..UiState::default()
+    }));
+    let active_confirm: Rc<RefCell<Option<ActiveConfirmDialog>>> = Rc::new(RefCell::new(None));
     let monitors = display.monitors();
+    let layout_changed = {
+        let active = Rc::downgrade(&active_confirm);
+        let notice = notice.clone();
+        let state = Rc::downgrade(&ui_state);
+        let commands = commands.downgrade();
+        move || {
+            if let Some(active) = active.upgrade() {
+                invalidate_picker(&active, &notice);
+            }
+            // A rearrangement can reuse the same coordinates for another
+            // monitor even when ximagesrc still reports the requested size.
+            if let (Some(state), Some(commands)) = (state.upgrade(), commands.upgrade()) {
+                let mut state = state.borrow_mut();
+                if matches!(
+                    state.capture_backend,
+                    Some(CaptureKind::X11(X11Target::Monitor(_)))
+                ) && !state.stopping_changed_monitor
+                {
+                    state.stopping_changed_monitor = true;
+                    notice.show(NoticeSeverity::Warning, LAYOUT_CHANGED);
+                    glib::MainContext::default().spawn_local(async move {
+                        let _ = commands.send(AppCommand::StopCapture).await;
+                    });
+                }
+            }
+        }
+    };
     let watch_monitor = {
+        let layout_changed = layout_changed.clone();
         let display = display.clone();
         let dropdown = resolution.clone();
         let modes = resolution_modes.clone();
@@ -1050,8 +1281,16 @@ pub fn build(
             let display = display.clone();
             let dropdown = dropdown.clone();
             let modes = modes.clone();
-            monitor
-                .connect_notify_local(None, move |_, _| refresh_modes(&display, &dropdown, &modes));
+            let layout_changed = layout_changed.clone();
+            monitor.connect_notify_local(None, move |_, property| {
+                if matches!(
+                    property.name(),
+                    "geometry" | "scale-factor" | "valid" | "connector" | "model"
+                ) {
+                    layout_changed();
+                }
+                refresh_modes(&display, &dropdown, &modes);
+            });
         }
     };
     for i in 0..monitors.n_items() {
@@ -1067,6 +1306,7 @@ pub fn build(
         let dropdown = resolution.clone();
         let modes = resolution_modes.clone();
         monitors.connect_items_changed(move |monitors, position, _, added| {
+            layout_changed();
             for i in position..position + added {
                 if let Some(monitor) = monitors
                     .item(i)
@@ -1208,17 +1448,17 @@ pub fn build(
         });
     }
 
-    let initial_session =
-        DesktopEnvironment::detect(Some(display_session_hint(&display))).session_type;
-    let ui_state = Rc::new(RefCell::new(UiState {
-        x11_confirmation: initial_x11_confirmation(initial_session, dummy),
-        ..UiState::default()
-    }));
     let rows: Rc<RefCell<HashMap<DeviceId, DeviceRow>>> = Rc::new(RefCell::new(HashMap::new()));
-    let active_confirm: Rc<RefCell<Option<ActiveConfirmDialog>>> = Rc::new(RefCell::new(None));
+
+    if ui_state.borrow().x11_confirmation == X11Confirmation::Unconfirmed {
+        prereq_title.set_text("Checking ScreenCast Portal…");
+        prereq_body.set_text("Sharing and local capture will be available after this check.");
+        prereq_box.add_css_class("wd-notice-info");
+        prereq_box.set_visible(true);
+        capture.set_sensitive(false);
+    }
 
     let restore_focus: Rc<dyn Fn()> = {
-        let window = window.clone();
         let session = session.clone();
         let disconnect = disconnect.clone();
         let capture_summary = capture_summary.clone();
@@ -1228,9 +1468,6 @@ pub fn build(
         let diagnostics = diagnostics.clone();
         let capture = capture.clone();
         Rc::new(move || {
-            if !focus_needs_restore(&window) {
-                return;
-            }
             if session.is_visible() && disconnect.is_mapped() && disconnect.is_sensitive() {
                 disconnect.grab_focus();
             } else if capture_summary.is_visible()
@@ -1251,9 +1488,12 @@ pub fn build(
     {
         let notice = notice.clone();
         let restore_focus = restore_focus.clone();
+        let window = window.downgrade();
         dismiss.connect_clicked(move |_| {
             notice.clear();
-            restore_focus();
+            if window.upgrade().as_ref().is_some_and(focus_needs_restore) {
+                restore_focus();
+            }
         });
     }
 
@@ -1298,42 +1538,34 @@ pub fn build(
         let active_confirm = active_confirm.clone();
         let restore_focus = restore_focus.clone();
         let window = window.clone();
-        let capture_button = capture.clone();
-        capture.connect_clicked(move |_| {
+        capture.connect_clicked(move |button| {
+            if !button.is_sensitive() {
+                return;
+            }
             notice.clear();
+            let commands = commands.clone();
+            let feedback = notice.clone();
+            let start = move |request| {
+                send_command(&commands, AppCommand::StartCapture(request), &feedback)
+            };
             let confirmation = ui_state.borrow().x11_confirmation;
             match confirmation {
-                X11Confirmation::Fallback | X11Confirmation::Unconfirmed => {
-                    let commands = commands.clone();
-                    let notice = notice.clone();
-                    let body = if confirmation == X11Confirmation::Fallback {
-                        "ScreenCast Portal is unavailable on X11. This local test will capture your entire desktop across all monitors. No preview or recording is created.".to_owned()
-                    } else {
-                        "System diagnostics are still checking for ScreenCast Portal on X11. If the portal is unavailable, this local test will capture your entire desktop across all monitors. No preview or recording is created.".to_owned()
-                    };
-                    confirm_x11_full_desktop(
-                        &window,
-                        &active_confirm,
-                        restore_focus.clone(),
-                        ConfirmDialogSpec {
-                            title: "Capture entire X11 desktop?",
-                            body,
-                            confirm_label: "Start capture",
-                            target: ConfirmTarget::LocalCapture,
-                            return_focus: capture_button.clone().upcast(),
-                        },
-                        move || {
-                            send_command(
-                                &commands,
-                                AppCommand::StartCapture(CaptureRequest),
-                                &notice,
-                            );
-                        },
-                    );
-                }
-                X11Confirmation::None => {
-                    send_command(&commands, AppCommand::StartCapture(CaptureRequest), &notice);
-                }
+                X11Confirmation::Unconfirmed => {}
+                X11Confirmation::None => start(CaptureRequest::PortalOnly),
+                X11Confirmation::Fallback => choose_x11_monitor(
+                    &window,
+                    &active_confirm,
+                    restore_focus.clone(),
+                    &notice,
+                    ConfirmDialogSpec {
+                        body: "This local test won’t send video to a TV or save a recording."
+                            .into(),
+                        confirm_label: "Start capture",
+                        target: ConfirmTarget::LocalCapture,
+                        return_focus: button.clone(),
+                    },
+                    start,
+                ),
             }
         });
     }
@@ -1407,9 +1639,14 @@ pub fn build(
         let commands = commands.clone();
         let closing = closing.clone();
         let application = application.clone();
+        let active = active_confirm.clone();
         window.connect_close_request(move |window| {
             if !closing.replace(true) {
                 window.set_sensitive(false);
+                let picker = active.borrow_mut().take();
+                if let Some(entry) = picker {
+                    entry.dialog.close();
+                }
                 let commands = commands.clone();
                 let application = application.clone();
                 glib::MainContext::default().spawn_local(async move {
@@ -1424,6 +1661,7 @@ pub fn build(
 
     // Unified UI projection from UiState + rows so every state derives consistently.
     let sync = {
+        let window = window.clone();
         let ui_state = ui_state.clone();
         let rows = rows.clone();
         let active_confirm = active_confirm.clone();
@@ -1453,6 +1691,7 @@ pub fn build(
         move || {
             let state = ui_state.borrow();
             let app = &state.app;
+            let capture_checked = state.x11_confirmation != X11Confirmation::Unconfirmed;
             let connect_allowed =
                 matches!(app.session, SessionState::Idle | SessionState::Discovering);
             let can_change_preference =
@@ -1501,7 +1740,30 @@ pub fn build(
                 .unwrap_or("Wireless display");
 
             status.set_text(&session_headline(&app.session, device_name));
-            session_help.set_text(&session_description(&app.session, dummy));
+            let mut description = session_description(&app.session, dummy);
+            if live_session
+                && matches!(
+                    app.session,
+                    SessionState::Streaming { .. } | SessionState::Paused(_)
+                )
+                && let Some(CaptureKind::X11(target)) = state.capture_backend
+            {
+                match target {
+                    X11Target::EntireDesktop => {
+                        description.push_str(" All X11 monitors are included.")
+                    }
+                    X11Target::Monitor(region) => {
+                        use std::fmt::Write;
+                        let (width, height) = region.pixels();
+                        let (x, y, _, _) = region.inclusive_bounds();
+                        let _ = write!(
+                            description,
+                            " X11 monitor {width} × {height} px at ({x}, {y})."
+                        );
+                    }
+                }
+            }
+            session_help.set_text(&description);
             session_recovery_hint.set_visible(is_error);
 
             let pending = matches!(
@@ -1598,7 +1860,9 @@ pub fn build(
             empty_title.set_text(title_text);
             empty_help.set_text(help_text);
 
-            capture.set_sensitive(app.capture == CaptureState::Stopped && !live_session);
+            capture.set_sensitive(
+                capture_checked && app.capture == CaptureState::Stopped && !live_session,
+            );
             capture_summary.set_visible(app.capture != CaptureState::Stopped && !live_session);
             capture_status.set_text(capture_status_text(
                 &app.capture,
@@ -1608,32 +1872,29 @@ pub fn build(
             ));
 
             for row in row_map.values() {
-                row.connect.set_sensitive(connect_allowed && row.eligible);
+                row.connect
+                    .set_sensitive(capture_checked && connect_allowed && row.eligible);
             }
             let stale_confirm = active_confirm.borrow().as_ref().and_then(|entry| {
-                let stale = match &entry.target {
-                    ConfirmTarget::Device(id) => {
-                        !connect_allowed || !row_map.get(id).is_some_and(|row| row.eligible)
-                    }
-                    ConfirmTarget::LocalCapture => {
-                        app.capture != CaptureState::Stopped || live_session
-                    }
-                };
+                let stale = state.x11_confirmation != X11Confirmation::Fallback
+                    || match &entry.target {
+                        ConfirmTarget::Device(id) => {
+                            !connect_allowed || !row_map.get(id).is_some_and(|row| row.eligible)
+                        }
+                        ConfirmTarget::LocalCapture => {
+                            app.capture != CaptureState::Stopped || live_session
+                        }
+                    };
                 stale.then(|| entry.dialog.clone())
             });
             drop(row_map);
             drop(state);
             if let Some(dialog) = stale_confirm {
-                let matches = active_confirm
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|entry| entry.dialog == dialog);
-                if matches {
-                    active_confirm.borrow_mut().take();
-                }
                 dialog.close();
             }
-            restore_focus();
+            if focus_needs_restore(&window) {
+                restore_focus();
+            }
         }
     };
 
@@ -1771,74 +2032,55 @@ pub fn build(
                     let active_confirm_click = active_confirm.clone();
                     let restore_focus_click = restore_focus.clone();
                     let window_click = window_for_events.clone();
-                    let connect_ref = connect.clone();
-                    connect.connect_clicked(move |_| {
+                    connect.connect_clicked(move |button| {
+                        if !button.is_sensitive() {
+                            return;
+                        }
                         let mode = resolution_modes
                             .borrow()
                             .get(resolution.selected() as usize)
                             .copied()
                             .unwrap_or_default();
                         let confirmation = ui_state_click.borrow().x11_confirmation;
-                        let target_name = ui_state_click
-                            .borrow()
-                            .device_names
-                            .get(&id)
-                            .cloned()
-                            .unwrap_or_else(|| "this display".to_owned());
                         notice.clear();
+                        let start = {
+                            let commands = commands.clone();
+                            let notice = notice.clone();
+                            let state = ui_state_click.clone();
+                            let id = id.clone();
+                            move |request| {
+                                state.borrow_mut().requested_mode = Some(mode);
+                                tracing::info!(target: "viewhop::ui", requested_mode = ?mode,
+                                    "Starting sharing with the selected video preference");
+                                send_command(
+                                    &commands,
+                                    AppCommand::Connect(id.clone(), mode, request),
+                                    &notice,
+                                );
+                            }
+                        };
                         match confirmation {
-                            X11Confirmation::Fallback | X11Confirmation::Unconfirmed => {
-                                let commands = commands.clone();
-                                let notice = notice.clone();
-                                let ui_state_confirm = ui_state_click.clone();
-                                let id = id.clone();
-                                let body = if confirmation == X11Confirmation::Fallback {
-                                    format!(
-                                        "ScreenCast Portal is unavailable on X11. Sharing with {target_name} will capture your entire desktop across all monitors. Only video will be shared."
-                                    )
-                                } else {
-                                    format!(
-                                        "System diagnostics are still checking for ScreenCast Portal on X11. If the portal is unavailable, sharing with {target_name} will capture your entire desktop across all monitors. Only video will be shared."
-                                    )
+                            X11Confirmation::Unconfirmed => {}
+                            X11Confirmation::None => start(CaptureRequest::PortalOnly),
+                            X11Confirmation::Fallback => {
+                                let name = ui_state_click.borrow().device_names.get(&id).cloned();
+                                let Some(name) = name else {
+                                    return;
                                 };
-                                confirm_x11_full_desktop(
+                                choose_x11_monitor(
                                     &window_click,
                                     &active_confirm_click,
                                     restore_focus_click.clone(),
-                                    ConfirmDialogSpec {
-                                        title: "Share entire X11 desktop?",
-                                        body,
-                                        confirm_label: "Share entire desktop",
-                                        target: ConfirmTarget::Device(id.clone()),
-                                        return_focus: connect_ref.clone().upcast(),
-                                    },
-                                    move || {
-                                        ui_state_confirm.borrow_mut().requested_mode = Some(mode);
-                                        tracing::info!(
-                                            target: "viewhop::ui",
-                                            requested_mode = ?mode,
-                                            "Starting X11 full-desktop sharing after user confirmation"
-                                        );
-                                        send_command(
-                                            &commands,
-                                            AppCommand::Connect(id.clone(), mode),
-                                            &notice,
-                                        );
-                                    },
-                                );
-                            }
-                            X11Confirmation::None => {
-                                ui_state_click.borrow_mut().requested_mode = Some(mode);
-                                tracing::info!(
-                                    target: "viewhop::ui",
-                                    requested_mode = ?mode,
-                                    selected_index = resolution.selected(),
-                                    "Starting sharing with the selected video preference"
-                                );
-                                send_command(
-                                    &commands,
-                                    AppCommand::Connect(id.clone(), mode),
                                     &notice,
+                                    ConfirmDialogSpec {
+                                        body: format!(
+                                            "Share with {name}. Only video will be shared."
+                                        ),
+                                        confirm_label: "Share screen",
+                                        target: ConfirmTarget::Device(id.clone()),
+                                        return_focus: button.clone(),
+                                    },
+                                    start,
                                 );
                             }
                         }
@@ -1873,14 +2115,19 @@ pub fn build(
                     ui_state.borrow_mut().capture_backend = Some(info.backend);
                     sync();
                 }
-                AppEvent::CaptureSourceSelected(_) => {
+                AppEvent::CaptureSourceSelected(info) => {
+                    {
+                        let mut state = ui_state.borrow_mut();
+                        state.capture_backend = Some(info.backend);
+                        state.stopping_changed_monitor = false;
+                        state.negotiated = None;
+                    }
                     frames_value.set_text("0");
                     packets_value.set_text("0");
                     encoding_value.set_text("No negotiated video stream.");
                     video_stats_key.set_visible(false);
                     video_stats_value.set_visible(false);
                     video_stats_value.set_text("");
-                    ui_state.borrow_mut().negotiated = None;
                     sync();
                 }
                 AppEvent::StreamNegotiated(info) => {
@@ -1955,9 +2202,7 @@ pub fn build(
                             NoticeSeverity::Warning => {
                                 ("wd-notice-warning", "dialog-warning-symbolic")
                             }
-                            NoticeSeverity::Error => {
-                                ("wd-notice-error", "dialog-error-symbolic")
-                            }
+                            NoticeSeverity::Error => ("wd-notice-error", "dialog-error-symbolic"),
                         };
                         prereq_box.add_css_class(class);
                         prereq_icon.set_icon_name(Some(icon_name));
@@ -1967,6 +2212,7 @@ pub fn build(
                     } else {
                         prereq_box.set_visible(false);
                     }
+                    sync();
                 }
                 AppEvent::ShutdownComplete => {
                     tracing::info!(target: "viewhop::ui", "Cooperative shutdown complete");
@@ -1989,6 +2235,85 @@ mod tests {
     use super::*;
     use viewhop_core::protocol::wfd::video::H264Profile;
     use viewhop_core::protocol::wfd::video::VideoFormat;
+
+    #[test]
+    fn x11_scales_both_origins_and_extents_without_rebasing() {
+        let region = x11_region(960, 150, 1280, 720, 2).unwrap();
+        assert_eq!(region.inclusive_bounds(), (1920, 300, 4479, 1739));
+        assert_eq!(region.pixels(), (2560, 1440));
+        assert_eq!(
+            x11_region(300, 1080, 1080, 1920, 1)
+                .unwrap()
+                .inclusive_bounds(),
+            (300, 1080, 1379, 2999)
+        );
+        for (x, y, w, h, scale) in [
+            (-2, 0, 800, 600, 1),
+            (0, 0, 800, 600, 0),
+            (0, 0, 800, 600, -1),
+            (i32::MAX, 0, 100, 100, 2),
+            (0, 0, 100, i32::MAX, 2),
+            (0, 0, 1, 100, 1),
+            (0, 0, 100, 0, 2),
+        ] {
+            assert_eq!(x11_region(x, y, w, h, scale), None);
+        }
+    }
+
+    #[test]
+    fn x11_options_identify_real_regions_and_only_offer_everything_explicitly() {
+        assert!(include_desktop_option(vec![]).is_empty());
+        let region = CaptureRegion::try_new(0, 0, 1920, 1080).unwrap();
+        let first = monitor_choice(0, Some("DP-1"), Some("DP-1"), region);
+        assert_eq!(first.name, "Monitor 1 · DP-1");
+        assert_eq!(monitor_choice(0, None, Some(" "), region).name, "Monitor 1");
+        let mut choices = include_desktop_option(vec![first]);
+        assert_eq!(choices.len(), 1);
+        let offset = CaptureRegion::try_new(1920, 32, 1280, 720).unwrap();
+        choices.push(monitor_choice(1, Some("HDMI-1"), Some("Panel"), offset));
+        let choices = include_desktop_option(choices);
+        assert_eq!(choices[1].name, "Monitor 2 · HDMI-1 · Panel");
+        assert_eq!(choices[1].details, "1280 × 720 px · Position (1920, 32)");
+        assert_eq!(choices[1].target, X11Target::Monitor(offset));
+        assert_eq!(choices[2].target, X11Target::EntireDesktop);
+        assert_eq!(choices.len(), 3);
+        let status = |target| {
+            capture_status_text(
+                &CaptureState::Running,
+                Some(CaptureKind::X11(target)),
+                false,
+                false,
+            )
+        };
+        assert!(status(choices[1].target).contains("selected X11 monitor"));
+        assert!(status(choices[2].target).contains("entire X11 desktop"));
+    }
+
+    #[test]
+    fn failed_portal_checks_never_offer_the_x11_picker() {
+        let failed = SystemCapabilities {
+            session_type: SessionType::X11,
+            portal_probe_failed: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            confirmation_from_capabilities(&failed, false),
+            X11Confirmation::None
+        );
+        assert!(!is_x11_fallback(&failed, false));
+        let x11_notice = platform_notice(&failed, false).unwrap();
+        assert!(x11_notice.title.contains("Could not check"));
+        assert!(x11_notice.body.contains("X11"));
+
+        let wayland_failed = SystemCapabilities {
+            session_type: SessionType::Wayland,
+            portal_probe_failed: true,
+            ..Default::default()
+        };
+        let wayland_notice = platform_notice(&wayland_failed, false).unwrap();
+        assert!(wayland_notice.title.contains("Could not check"));
+        assert!(!wayland_notice.body.contains("X11"));
+    }
 
     #[test]
     fn streaming_copy_leads_with_receiver_and_never_claims_tv_visibility() {
@@ -2141,5 +2466,22 @@ mod tests {
             device_action_tooltip("Test TV", PeerType::WirelessDisplayReceiver, true, true)
                 .contains("Test TV")
         );
+    }
+
+    #[test]
+    fn preferred_mode_defaults_to_full_hd_when_available_and_falls_back_to_hd() {
+        let full_hd_capable = [VideoMode::Hd, VideoMode::Hd60, VideoMode::FullHd];
+        assert_eq!(preferred_mode_index(&full_hd_capable, None), 2);
+        assert_eq!(
+            preferred_mode_index(&full_hd_capable, Some(VideoMode::Hd)),
+            0
+        );
+        assert_eq!(
+            preferred_mode_index(&full_hd_capable, Some(VideoMode::Qhd)),
+            2
+        );
+        let hd_only = [VideoMode::Hd];
+        assert_eq!(preferred_mode_index(&hd_only, None), 0);
+        assert_eq!(preferred_mode_index(&hd_only, Some(VideoMode::FullHd)), 0);
     }
 }

@@ -28,9 +28,9 @@ impl H264Profile {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum VideoMode {
     Vga,
-    #[default]
     Hd,
     Hd60,
+    #[default]
     FullHd,
     Wuxga,
     Qhd,
@@ -635,5 +635,9 @@ mod tests {
         assert!(network.permits("192.168.49.1".parse().unwrap()));
         assert!(!network.permits("192.168.1.1".parse().unwrap()));
         assert!(!network.permits(network.local));
+    }
+    #[test]
+    fn default_video_mode_is_full_hd() {
+        assert_eq!(VideoMode::default(), VideoMode::FullHd);
     }
 }

@@ -17,6 +17,8 @@ pub enum ModelError {
     InvalidName,
     #[error("Truncated or invalid WFD information element")]
     InvalidWfd,
+    #[error("This monitor cannot be captured at its current size or position")]
+    InvalidCaptureRegion,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -213,8 +215,65 @@ pub enum SessionType {
     Unknown,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct CaptureRequest;
+/// A representable X11 root-window rectangle in device pixels.
+/// Private inclusive bounds keep invalid geometry out of native properties.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CaptureRegion {
+    start_x: u32,
+    start_y: u32,
+    end_x: u32,
+    end_y: u32,
+}
+
+impl CaptureRegion {
+    /// X11 GetImage uses signed 16-bit origins and unsigned 16-bit dimensions.
+    /// The inclusive end must fit inside a possible root and cannot be the
+    /// ximagesrc sentinel zero (extend to the screen edge).
+    pub fn try_new(x: i32, y: i32, width: i32, height: i32) -> Result<Self, ModelError> {
+        fn axis(start: i32, length: i32) -> Result<(u32, u32), ModelError> {
+            if !(0..=i32::from(i16::MAX)).contains(&start) || length <= 0 {
+                return Err(ModelError::InvalidCaptureRegion);
+            }
+            let end = start
+                .checked_add(length - 1)
+                .filter(|end| (1..i32::from(u16::MAX)).contains(end))
+                .ok_or(ModelError::InvalidCaptureRegion)?;
+            Ok((start as u32, end as u32))
+        }
+        let (start_x, end_x) = axis(x, width)?;
+        let (start_y, end_y) = axis(y, height)?;
+        Ok(Self {
+            start_x,
+            start_y,
+            end_x,
+            end_y,
+        })
+    }
+
+    #[must_use]
+    pub fn inclusive_bounds(self) -> (u32, u32, u32, u32) {
+        (self.start_x, self.start_y, self.end_x, self.end_y)
+    }
+
+    #[must_use]
+    pub fn pixels(self) -> (u32, u32) {
+        (self.end_x - self.start_x + 1, self.end_y - self.start_y + 1)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum X11Target {
+    Monitor(CaptureRegion),
+    EntireDesktop,
+}
+
+/// A fallback authorization never overrides the system picker.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CaptureRequest {
+    #[default]
+    PortalOnly,
+    AllowX11(X11Target),
+}
 
 #[derive(Clone, Debug)]
 pub enum CaptureSource {
@@ -225,6 +284,7 @@ pub enum CaptureSource {
     },
     X11 {
         display: String,
+        target: X11Target,
     },
     Test,
 }
@@ -238,7 +298,7 @@ pub struct CaptureInfo {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaptureKind {
     Portal,
-    X11,
+    X11(X11Target),
     Dummy,
 }
 
@@ -247,6 +307,8 @@ pub struct SystemCapabilities {
     pub session_type: SessionType,
     pub desktop: String,
     pub portal_available: bool,
+    /// Operational failure, as distinct from confirmed absence of ScreenCast.
+    pub portal_probe_failed: bool,
     pub screencast_version: Option<u32>,
     pub source_types: Vec<String>,
     /// Service socket visible; consuming a restricted portal stream is verified separately.
@@ -329,7 +391,7 @@ pub enum AppCommand {
     StartDiscovery,
     StopDiscovery,
     RefreshDevices,
-    Connect(DeviceId, protocol::wfd::video::VideoMode),
+    Connect(DeviceId, protocol::wfd::video::VideoMode, CaptureRequest),
     Disconnect,
     StartCapture(CaptureRequest),
     StopCapture,
@@ -390,6 +452,44 @@ pub enum AppEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn x11_regions_have_inclusive_device_pixel_bounds() {
+        for (input, bounds) in [
+            ((0, 0, 1920, 1080), (0, 0, 1919, 1079)),
+            ((1920, 300, 2560, 1440), (1920, 300, 4479, 1739)),
+            ((50, 1080, 1365, 767), (50, 1080, 1414, 1846)),
+            ((10, 20, 1, 1), (10, 20, 10, 20)),
+        ] {
+            let (x, y, width, height) = input;
+            let region = CaptureRegion::try_new(x, y, width, height).unwrap();
+            assert_eq!(region.inclusive_bounds(), bounds);
+            assert_eq!(region.pixels(), (width as u32, height as u32));
+        }
+    }
+
+    #[test]
+    fn x11_rejects_invalid_or_ambiguous_regions() {
+        for (x, y, width, height) in [
+            (-1, 0, 20, 20),
+            (0, -1, 20, 20),
+            (0, 0, 0, 20),
+            (0, 0, 20, 0),
+            (0, 0, -1, 20),
+            (0, 0, 20, i32::MIN),
+            (0, 10, 1, 20),
+            (10, 0, 20, 1),
+            (100, 50, i32::MAX, 20),
+            (0, 20, 10, i32::MAX),
+            (i32::MAX, 0, 2, 2),
+            (32768, 0, 2, 2),
+            (0, 32768, 2, 2),
+            (1, 1, 65535, 20),
+        ] {
+            assert!(CaptureRegion::try_new(x, y, width, height).is_err());
+        }
+        assert_eq!(CaptureRequest::default(), CaptureRequest::PortalOnly);
+    }
 
     #[test]
     fn validates_mac_and_names() {

@@ -29,6 +29,10 @@ pub enum PortalError {
     #[error("X11 capture unavailable: the session is not X11 or DISPLAY is missing")]
     X11Unavailable,
     #[error(
+        "ScreenCast support changed. Refresh diagnostics and choose a monitor before capturing on X11."
+    )]
+    X11SelectionRequired,
+    #[error(
         "Wayland requires an XDG Desktop Portal ScreenCast backend. Install/configure the backend for your desktop."
     )]
     WaylandUnavailable,
@@ -43,7 +47,10 @@ impl PortalError {
         )
     }
 
-    fn unavailable(&self) -> bool {
+    /// Only meaningful during the capabilities probe. Failures after selection
+    /// starts must always propagate, even if the portal service disappears.
+    #[must_use]
+    pub fn unavailable(&self) -> bool {
         match self {
             Self::Portal(ashpd::Error::PortalNotFound(_)) | Self::Unsupported => true,
             Self::Portal(ashpd::Error::Zbus(zbus::Error::FDO(error))) => match error.as_ref() {
@@ -314,7 +321,7 @@ impl CaptureBackend for X11CaptureBackend {
     type Lease = SelectedCapture;
     async fn capture(
         &self,
-        _: CaptureRequest,
+        request: CaptureRequest,
         cancel: CancellationToken,
     ) -> Result<Self::Lease, PortalError> {
         if cancel.is_cancelled() {
@@ -329,10 +336,13 @@ impl CaptureBackend for X11CaptureBackend {
             .clone()
             .filter(|v| !v.is_empty())
             .ok_or(PortalError::X11Unavailable)?;
+        let CaptureRequest::AllowX11(target) = request else {
+            return Err(PortalError::X11SelectionRequired);
+        };
         Ok(SelectedCapture {
-            source: CaptureSource::X11 { display },
+            source: CaptureSource::X11 { display, target },
             info: CaptureInfo {
-                backend: CaptureKind::X11,
+                backend: CaptureKind::X11(target),
                 logical_size: None,
             },
             session: None,
@@ -352,6 +362,15 @@ pub async fn select_capture(
         _ = cancel.cancelled() => return Err(PortalError::Cancelled),
         result = PortalCaptureBackend::capabilities() => result,
     };
+    select_after_probe(environment, request, cancel, probe).await
+}
+
+async fn select_after_probe(
+    environment: &DesktopEnvironment,
+    request: CaptureRequest,
+    cancel: CancellationToken,
+    probe: Result<PortalCapabilities, PortalError>,
+) -> Result<SelectedCapture, PortalError> {
     match probe {
         Ok(caps) if caps.monitor => PortalCaptureBackend.capture(request, cancel).await,
         Err(error) if !error.unavailable() => Err(error),
@@ -372,6 +391,64 @@ pub async fn select_capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use viewhop_core::{CaptureRegion, X11Target};
+
+    #[tokio::test]
+    async fn only_confirmed_absence_and_explicit_consent_allow_x11() {
+        let environment = DesktopEnvironment {
+            session_type: SessionType::X11,
+            desktop: "test".into(),
+            x11_display: Some(":17".into()),
+            pipewire_socket_visible: false,
+        };
+        let token = CancellationToken::new();
+        let missing = || Ok(PortalCapabilities::default());
+        assert!(matches!(
+            select_after_probe(
+                &environment,
+                CaptureRequest::default(),
+                token.clone(),
+                missing()
+            )
+            .await,
+            Err(PortalError::X11SelectionRequired)
+        ));
+        let monitor = X11Target::Monitor(CaptureRegion::try_new(1920, 120, 1600, 900).unwrap());
+        for target in [monitor, X11Target::EntireDesktop] {
+            let request = CaptureRequest::AllowX11(target);
+            for error in [
+                PortalError::Cancelled,
+                PortalError::Portal(ashpd::Error::Response(ResponseError::Cancelled)),
+                PortalError::Timeout,
+                PortalError::Response(2),
+                PortalError::NoStream,
+                PortalError::Portal(ashpd::Error::Zbus(
+                    zbus::fdo::Error::AccessDenied(String::new()).into(),
+                )),
+            ] {
+                let message = error.to_string();
+                let result =
+                    select_after_probe(&environment, request, token.clone(), Err(error)).await;
+                assert_eq!(result.err().unwrap().to_string(), message);
+            }
+            let lease = select_after_probe(&environment, request, token.clone(), missing())
+                .await
+                .unwrap();
+            assert_eq!(lease.info().backend, CaptureKind::X11(target));
+            assert_eq!(lease.info().logical_size, None);
+            assert!(
+                matches!(lease.source(), CaptureSource::X11 { display, target: actual }
+                if display == ":17" && actual == target)
+            );
+            let cancelled = CancellationToken::new();
+            cancelled.cancel();
+            assert!(matches!(
+                select_after_probe(&environment, request, cancelled, missing()).await,
+                Err(PortalError::Cancelled)
+            ));
+        }
+    }
+
     #[test]
     fn cancellation_or_failure_never_authorizes_fallback() {
         assert!(!PortalError::Cancelled.unavailable());
@@ -417,7 +494,10 @@ mod tests {
         };
         assert!(matches!(
             X11CaptureBackend { environment }
-                .capture(CaptureRequest, CancellationToken::new())
+                .capture(
+                    CaptureRequest::AllowX11(X11Target::EntireDesktop),
+                    CancellationToken::new()
+                )
                 .await,
             Err(PortalError::X11Unavailable)
         ));

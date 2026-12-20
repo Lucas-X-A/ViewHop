@@ -70,6 +70,32 @@ even if XWayland provides DISPLAY.
 An X11 GDK hint cannot override a known Wayland session. GPU-processing fallback
 reuses the selected capture backend; it does not bypass portal denial or cancellation.
 
+Both `StartCapture` and `Connect` carry a `CaptureRequest`. The default
+`PortalOnly` request cannot start X11 capture if support disappears between
+diagnostics and the backend probe. While the initial X11 check is pending, GTK
+keeps both actions disabled. An operational probe failure is distinct from
+missing support. Only the X11 picker can grant `AllowX11` in the GUI. A fresh
+backend probe still gives the system portal priority. A single monitor needs
+confirmation. Multiple monitors start with no selection and include a separate
+`EntireDesktop` choice. Cancellation never dispatches a capture command.
+
+GTK enumerates `Display::monitors()` on the main thread. The X11 backend divides
+the RandR origin and size by its integer screen scale. Multiply **all four**
+GDK coordinates by the scale factor with checked arithmetic. Use root-window
+pixels, without rebasing against a primary monitor. GDK cannot recover remainders
+discarded by integer division, so non-aligned HiDPI layouts can lose precision.
+`CaptureRegion` rejects negative origins, invalid sizes, coordinates outside
+the X11 protocol range, overflow and zero inclusive endpoints. For each axis,
+`end = start + length - 1`. A zero end would ask `ximagesrc` for the screen edge.
+
+The picker rechecks the layout on confirmation. Display changes invalidate an
+open picker and request a stop for active single-monitor X11 capture. A lease
+keeps the same `X11Target` in its source and capture metadata. The common
+source builder sets the native crop for local tests, geometry and import
+probes, and streaming. A source pad probe checks bounds and caps before each
+buffer proceeds, without reading pixels. This also blocks a plugin reset to
+the full root. Synthetic encoder tests use the resulting capture dimensions.
+
 PortalCaptureBackend creates a dedicated D-Bus connection, ashpd session,
 monitor selection, Start, and OpenPipeWireRemote. The Start response uses a small
 zbus bridge because ashpd 0.13 does not expose `pipewire-serial`, added in portal
@@ -206,8 +232,9 @@ immediately before waiting for bounded TEARDOWN.
 
 ## Video preference and adaptation
 
-The GUI sends `Connect(DeviceId, VideoMode)` through the existing channel. GDK
-only limits visible choices; media verifies real pixels in the authorized stream.
+The GUI sends `Connect(DeviceId, VideoMode, CaptureRequest)` through the existing
+channel. GDK limits visible modes and supplies X11 monitor geometry. Media
+verifies pixel dimensions in the authorized stream.
 `EncoderChoice` retains the encoder name, tested input format, processing path,
 capture-memory contract, and VideoOffer. Higher 30 fps modes can offer 720p/30
 fallback with the same profile/level; the 60 fps preference is negotiated at

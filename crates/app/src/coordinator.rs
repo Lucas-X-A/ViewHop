@@ -356,7 +356,12 @@ impl Coordinator {
         }
     }
 
-    async fn connect(&mut self, id: DeviceId, preferred: protocol::wfd::video::VideoMode) {
+    async fn connect(
+        &mut self,
+        id: DeviceId,
+        preferred: protocol::wfd::video::VideoMode,
+        request: CaptureRequest,
+    ) {
         if !matches!(
             self.machine.state().session,
             SessionState::Idle | SessionState::Discovering
@@ -421,7 +426,8 @@ impl Coordinator {
                     child.cancelled().await;
                     Ok(())
                 } else {
-                    mirroring::run(peer, environment, preferred, events, child.clone()).await
+                    mirroring::run(peer, environment, preferred, request, events, child.clone())
+                        .await
                 }
             };
             tokio::pin!(work);
@@ -526,7 +532,9 @@ impl Coordinator {
         match command {
             AppCommand::StartDiscovery | AppCommand::RefreshDevices => self.start_discovery().await,
             AppCommand::StopDiscovery => self.stop_discovery().await,
-            AppCommand::Connect(id, preferred) => self.connect(id, preferred).await,
+            AppCommand::Connect(id, preferred, request) => {
+                self.connect(id, preferred, request).await
+            }
             AppCommand::Disconnect => self.disconnect().await,
             AppCommand::StartCapture(request) => self.start_capture(request).await,
             AppCommand::StopCapture if !self.dummy && self.connection.is_some() => {
@@ -835,9 +843,13 @@ mod tests {
         else {
             unreachable!()
         };
-        tx.send(AppCommand::Connect(peer.id, Default::default()))
-            .await
-            .unwrap();
+        tx.send(AppCommand::Connect(
+            peer.id,
+            Default::default(),
+            CaptureRequest::PortalOnly,
+        ))
+        .await
+        .unwrap();
         event_until(&received, |e| {
             matches!(
                 e,
@@ -898,9 +910,13 @@ mod tests {
         else {
             unreachable!()
         };
-        tx.send(AppCommand::Connect(peer.id, Default::default()))
-            .await
-            .unwrap();
+        tx.send(AppCommand::Connect(
+            peer.id,
+            Default::default(),
+            CaptureRequest::PortalOnly,
+        ))
+        .await
+        .unwrap();
         tx.send(AppCommand::Disconnect).await.unwrap();
         tx.send(AppCommand::Shutdown).await.unwrap();
         loop {

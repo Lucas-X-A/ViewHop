@@ -14,6 +14,24 @@ interface. This prevents capture on Wayland; X11 can use ximagesrc. Cancelling
 selection does not activate another backend. An available portal with an operational
 failure is reported as an error rather than ignoring the user's choice.
 
+**Choosing an X11 monitor.** On X11, **Share screen** and **Test local capture**
+wait for the initial ScreenCast check. If the portal lacks monitor support,
+ViewHop identifies monitors by connector or model, pixel dimensions and desktop
+position. Confirm the only monitor or choose one with the arrow keys and Space.
+Tab to the action and press Enter. **Entire desktop (all monitors)** is a
+separate choice for multiple monitors. Escape, Cancel and closing the dialog
+leave capture unstarted.
+
+**Monitor missing or layout changed.** Check the display arrangement and scale
+in desktop settings. ViewHop omits invalid or unrepresentable regions. The
+picker closes if the layout changes. During single-monitor X11 capture, a
+layout change requests a stop. Retry with the new arrangement. With HiDPI,
+GDK rounds down to application pixels, so offsets or dimensions that do not
+divide evenly by the scale may be imprecise. For exact boundaries, use
+scale-aligned positions and sizes or the system picker when available.
+If ScreenCast availability changed, choose **Refresh diagnostics** and retry.
+A stale portal-only request cannot authorize the entire desktop.
+
 **PipeWire unavailable:** diagnostics check socket visibility, not video consumption.
 Portal capture uses a restricted FD. The frame counter after monitor selection
 proves consumption.

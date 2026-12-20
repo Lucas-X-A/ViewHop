@@ -16,9 +16,10 @@ and performance remain experimental. The application ID is still provisional.
 - Discover nearby Wi-Fi Direct devices and distinguish advertised Miracast
   receivers from unconfirmed P2P peers. Availability changes update the list.
 - Connect to a receiver through a temporary NetworkManager P2P connection.
-- Select a monitor through ScreenCast Portal/PipeWire. On X11, capture can fall
-  back to `ximagesrc` when ScreenCast support is absent. Wayland requires a
-  compatible ScreenCast Portal backend.
+- Select a monitor through ScreenCast Portal/PipeWire. On X11 without monitor
+  support in the portal, choose a monitor in ViewHop for both sharing and local
+  tests. With multiple monitors, **Entire desktop (all monitors)** is optional
+  and never preselected. Wayland requires a compatible ScreenCast Portal backend.
 - Choose 720p/30 fps, 720p/60 fps, 1080p/30 fps, or higher standard modes that fit
   an attached monitor. Capture geometry, encoder tests, and receiver capabilities
   determine the actual negotiated mode. Modes above Full HD still need physical
@@ -33,10 +34,27 @@ and performance remain experimental. The application ID is still provisional.
 - Inspect system capabilities, test local capture, or run a simulated connection
   without a TV through dummy mode.
 
-**Audio capture/streaming, HDCP, UIBC, TCP media transport, and automatic
-reconnection are not implemented.** A receiver that requires unsupported
-features may reject the session. See [Miracast behavior and limits](docs/MIRACAST.md)
-and the [validation history](docs/VALIDATION.md) for details.
+## Limitations
+
+- **Unsupported Miracast features:** audio capture/streaming, HDCP, UIBC, TCP
+  media transport, and automatic reconnection are not implemented. A receiver
+  that requires unsupported features may reject the session. See
+  [Miracast behavior and limits](docs/MIRACAST.md) and the
+  [validation history](docs/VALIDATION.md) for details.
+- **Wayland requires compositor ScreenCast support:** real screen sharing and
+  local capture on Wayland require both the compositor and an XDG Desktop
+  Portal backend to implement `org.freedesktop.portal.ScreenCast` with
+  PipeWire. The X11 `ximagesrc` fallback is never used on Wayland. Sessions
+  whose compositor does not yet provide ScreenCast — such as the experimental
+  Cinnamon Wayland session on Linux Mint (Muffin with `xdg-desktop-portal-xapp`
+  and `xdg-desktop-portal-gtk`) — cannot capture the screen; the UI, Wi-Fi
+  Direct discovery, and `--dummy` mode still work, but real sharing requires
+  the Cinnamon X11 session or a Wayland desktop that supports ScreenCast (such
+  as GNOME, KDE Plasma, or a wlroots-based compositor with its portal backend).
+- **X11 monitor capture** uses a rectangle of the X11 desktop. Everything
+  visible there, including notifications and overlapping windows, is captured.
+  Changing the monitor layout can stop capture. Choose the monitor again
+  after rearranging displays.
 
 ## Languages and architecture
 
@@ -100,8 +118,8 @@ sudo apt install build-essential pkg-config libgtk-4-dev libgstreamer1.0-dev \
 ```
 
 Install Rust separately and select the portal backend appropriate for your
-desktop/compositor. On X11 without ScreenCast, the fallback captures the entire
-X11 desktop rather than an individually selected monitor.
+desktop/compositor. The X11 fallback uses the `ximagesrc` plugin from
+gst-plugins-good. A portal error or cancellation never enables the fallback.
 
 On Arch-based distributions, the corresponding packages are:
 
@@ -133,9 +151,11 @@ To share your screen:
 
 1. Enable Screen Share/Miracast on the TV.
 2. Open ViewHop and choose **Search for devices**.
-3. Set **Preferred resolution** before connecting; 720p/30 fps is the default.
-4. Choose **Share screen** for an available receiver and authorize capture if
-   the portal asks. The app prepares capture and tests encoders before activating P2P.
+3. Set **Preferred resolution** before connecting; 1080p/30 fps is the default
+   when a monitor supports Full HD (otherwise 720p/30 fps).
+4. Choose **Share screen** for an available receiver. Select a monitor in the
+   system picker or, on X11 without ScreenCast support, confirm your selection
+   in ViewHop. The app tests capture and encoders before activating P2P.
 5. Check the session card for connection status, negotiated resolution, and
    bitrate target. Use **Cancel connection** during setup or **Stop sharing**
    to end the session.

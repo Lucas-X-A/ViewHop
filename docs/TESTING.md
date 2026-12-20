@@ -42,8 +42,15 @@ The presentation test injects backend events without using Wi-Fi or capture. It
 checks progressive disclosure, receiver availability, plain-text device names,
 the active receiver after discovery cleanup, cancel/stop/recovery commands,
 negotiated quality through pause, local-test controls, and cooperative shutdown.
-The x11_fallback test exercises the real backend selector, verifies that Wayland
-rejects a missing portal, and that X11 produces frames through fallback.
+The presentation test also checks the monitor picker, explicit confirmation for
+both actions, accessible roles, Escape and window close, focus recovery when
+a receiver vanishes or becomes unavailable, and invalidation on geometry changes.
+With multiple GDK monitors, it selects the last monitor and separately verifies
+explicit consent for the entire desktop.
+The x11_fallback test exercises the real backend selector, rejects a missing
+portal on Wayland and a portal-only request on X11, then consumes a selected
+640 × 360 region. The media test verifies exact X11 dimensions at the origin
+and at an offset, including odd dimensions, and rejects out-of-root bounds.
 D-Bus tests use a fake NetworkManager on the private bus. They confirm rejection
 of an expired peer and reading/monitoring an active group's IPv4, including a
 missing gateway. They do not query the system bus or connect to a TV. They also
@@ -86,8 +93,14 @@ This does not authorize a TV connection or capture of the user's screen.
 2. On X11 and Wayland, select a monitor through the portal; verify frames > 0.
 3. Stop and restart; cancel selection and verify capture does not start.
 4. Close the session from the desktop, disconnect the monitor, and test source removal.
-5. On X11 without ScreenCast, confirm ximagesrc fallback. On Wayland without
-   ScreenCast, confirm an explanatory error, including with XWayland DISPLAY set.
+5. On X11 without ScreenCast, use two monitors with distinct non-sensitive
+   content. Confirm both actions start unselected. Choose the right or lower
+   monitor and check the logged capture dimensions and TV image. Repeat with
+   an integer HiDPI scale, a single monitor, and explicit all-monitor sharing.
+   Rearrange monitors during selection and verify the dialog closes without
+   starting. Rearrange during single-monitor capture and verify it stops.
+   On Wayland without ScreenCast, confirm an explanatory error, including
+   with XWayland DISPLAY set.
 6. With P2P hardware, search while the TV is in Screen Share and verify the
    distinction between unknown peers and WFD advertisements. Test
    StartFind/StopFind/the 120-second timeout.

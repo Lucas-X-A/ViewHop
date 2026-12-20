@@ -143,16 +143,16 @@ pub(crate) async fn run(
     peer: WirelessDisplayDevice,
     environment: DesktopEnvironment,
     preferred: VideoMode,
+    request: CaptureRequest,
     events: async_channel::Sender<Event>,
     cancel: CancellationToken,
 ) -> Result<(), String> {
     tracing::info!(target: "viewhop::miracast", requested_mode = ?preferred, "Testing H.264 encoders before activating Wi-Fi Direct");
-    let mut lease =
-        match capture::select_capture(&environment, CaptureRequest, cancel.clone()).await {
-            Ok(lease) => lease,
-            Err(error) if error.is_cancelled() => return Ok(()),
-            Err(error) => return Err(error.to_string()),
-        };
+    let mut lease = match capture::select_capture(&environment, request, cancel.clone()).await {
+        Ok(lease) => lease,
+        Err(error) if error.is_cancelled() => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    };
     emit(&events, Event::SourceSelected(lease.info()), &cancel).await;
     let choices = match prepare_encoders(&mut lease, preferred, &cancel).await {
         Ok(choices) => choices,
